@@ -57,14 +57,10 @@ import coil.compose.AsyncImage
 import java.util.Locale
 
 @Composable
-fun ultraBottomNavPadding(extraDp: Int = 104): PaddingValues {
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    return PaddingValues(bottom = navBottom + extraDp.dp)
-}
-
-@Composable
 fun UltraLibraryScreen(
     state: UltraLibraryState,
+    selectedTab: Int,
+    onSelectTab: (Int) -> Unit,
     onPlayMedia: (MediaItem) -> Unit,
     onOpenSeries: (SeriesGroup) -> Unit,
     onRescan: () -> Unit,
@@ -72,7 +68,6 @@ fun UltraLibraryScreen(
     modifier: Modifier = Modifier,
     defaultGridColumns: Int = 3
 ) {
-    var selectedTab by remember { mutableStateOf(0) } // 0 = Movies, 1 = Series, 2 = Search
     var searchQuery by remember { mutableStateOf("") }
     var gridColumns by remember(defaultGridColumns) {
         mutableStateOf(defaultGridColumns.coerceIn(2, 4))
@@ -106,14 +101,12 @@ fun UltraLibraryScreen(
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(
-                        onClick = {
-                            gridColumns = if (gridColumns == 3) 2 else 3
-                        },
+                        onClick = { gridColumns = if (gridColumns == 3) 2 else 3 },
                         shape = RoundedCornerShape(999.dp),
                         color = Color(0xFF1A1D24)
                     ) {
                         Text(
-                            text = "${gridColumns} cols",
+                            text = "$gridColumns cols",
                             color = Color(0xFFE2E8F0),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
@@ -143,7 +136,7 @@ fun UltraLibraryScreen(
                 ).forEach { (index, label) ->
                     val active = selectedTab == index
                     Surface(
-                        onClick = { selectedTab = index },
+                        onClick = { onSelectTab(index) },
                         shape = RoundedCornerShape(999.dp),
                         color = if (active) Color(0xFF22D3EE) else Color(0xFF161920)
                     ) {
@@ -179,12 +172,12 @@ fun UltraLibraryScreen(
                         Text(
                             text = state.errorMessage,
                             color = Color(0xFFF87171),
-                            maxLines = 3,
+                            maxLines = 4,
                             overflow = TextOverflow.Ellipsis
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         Button(onClick = onRescan) {
-                            Text("Retry Scan")
+                            Text("Grant / Retry")
                         }
                     }
                 }
@@ -253,7 +246,7 @@ fun UltraLibraryScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
-                    onClick = { selectedTab = 0 },
+                    onClick = { onSelectTab(0) },
                     shape = RoundedCornerShape(999.dp),
                     color = if (selectedTab != 2) Color.White else Color.Transparent
                 ) {
@@ -266,7 +259,7 @@ fun UltraLibraryScreen(
                     )
                 }
                 IconButton(
-                    onClick = { selectedTab = 2 },
+                    onClick = { onSelectTab(2) },
                     modifier = Modifier.size(36.dp)
                 ) {
                     Icon(
