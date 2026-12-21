@@ -21,7 +21,10 @@ object UltraLibraryScanner {
         pattern = """(?i)\b(season|s\d{1,2}|episodes?|anime|series)\b"""
     )
     private val noiseRegex = Regex(
-        pattern = """(?i)\b(2160p|1080p|720p|480p|web-?dl|webrip|webhdrip|bluray|brrip|hdrip|hdcam|camrip|x264|x265|hevc|av1|aac|ddp5?\.?1|10bit|8bit|dual.?audio|hindi|eng|sub|esub|yts|rarbg|desiremovies|vegamovies|hdhub4u|mkvcinemas|psa|pahe|my|part|vol|volume|org)\b"""
+        pattern = """(?i)\b(2160p|1080p|720p|480p|web-?dl|webrip|webhdrip|bluray|brrip|hdrip|hdcam|camrip|x264|x265|hevc|av1|aac|ddp5?\.?1|10bit|8bit|dual.?audio|hindi|eng|sub|esub|yts|rarbg|desiremovies|vegamovies|hdhub4u|mkvcinemas|psa|pahe|subsplease|erai-?raws|horriblesubs|judas|ember|animepahe|nyaa|bdremux|uncensored|my|part|vol|volume|org)\b"""
+    )
+    private val animeSignalRegex = Regex(
+        pattern = """(?i)\b(anime|subsplease|erai-?raws|horriblesubs|judas|ember|animepahe|nyaa|bdremux|uncensored)\b"""
     )
     private val yearRegex = Regex("""\b(19\d{2}|20\d{2})\b""")
     private val cameraClipRegex = Regex(
@@ -325,10 +328,23 @@ object UltraLibraryScanner {
                 }
             }
 
+            val shouldTryAniList = item.kind == MediaKind.SERIES_EPISODE &&
+                (fetched == null || (fetched.posterPath.isNullOrBlank() && fetched.backdropPath.isNullOrBlank())) &&
+                (animeSignalRegex.containsMatchIn(query) || animeSignalRegex.containsMatchIn(item.fileName))
+
+            if (shouldTryAniList) {
+                val aniQuery = query.replace(yearRegex, " ").replace(Regex("""\s+"""), " ").trim().ifBlank { query }
+                val aniMeta = AniListClient.searchAnimeMeta(aniQuery)
+                if (aniMeta != null) {
+                    fetched = aniMeta
+                }
+            }
+
             if (fetched != null) {
-                cachedTmdb[cacheKey] = fetched.copy(isManualOverride = false)
+                val normalizedMeta = fetched.copy(isManualOverride = false)
+                cachedTmdb[cacheKey] = normalizedMeta
                 cacheDirty = true
-                item.copy(tmdb = fetched.copy(isManualOverride = false))
+                item.copy(tmdb = normalizedMeta)
             } else {
                 item
             }
@@ -350,8 +366,8 @@ object UltraLibraryScanner {
             while (keys.hasNext()) {
                 val k = keys.next()
                 val obj = root.optJSONObject(k) ?: continue
-                val id = obj.optInt("id", -1)
-                if (id == -1) continue
+                val id = obj.optInt("id", Int.MIN_VALUE)
+                if (id == Int.MIN_VALUE) continue
                 val ratingRaw = if (obj.isNull("voteAverage")) Double.NaN else obj.optDouble("voteAverage", Double.NaN)
                 map[k] = TmdbMeta(
                     id = id,
