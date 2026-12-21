@@ -117,6 +117,11 @@ fun SeriesEpisodesScreen(
             verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
         ) {
             items(group.episodes, key = { it.id }) { ep ->
+                val seasonTag = ep.seasonNumber?.let { "S${it.toString().padStart(2, '0')}" } ?: ""
+                val episodeTag = ep.episodeNumber?.let { "E${it.toString().padStart(2, '0')}" } ?: ""
+                val tag = seasonTag + episodeTag
+                val titleText = if (tag.isNotBlank()) "$tag • ${ep.displayTitle}" else ep.displayTitle
+
                 androidx.compose.material3.Card(
                     modifier = androidx.compose.ui.Modifier
                         .fillMaxWidth()
@@ -125,12 +130,8 @@ fun SeriesEpisodesScreen(
                     androidx.compose.foundation.layout.Column(
                         modifier = androidx.compose.ui.Modifier.padding(12.dp)
                     ) {
-                        val tag = buildList {
-                            ep.seasonNumber?.let { add("S${it.toString().padStart(2, '0')}") }
-                            ep.episodeNumber?.let { add("E${it.toString().padStart(2, '0')}") }
-                        }.joinToString("")
                         androidx.compose.material3.Text(
-                            text = if (tag.isNotBlank()) "$tag • ${ep.displayTitle}" else ep.displayTitle,
+                            text = titleText,
                             style = androidx.compose.material3.MaterialTheme.typography.titleMedium
                         )
                     }
