@@ -86,7 +86,8 @@ object UltraLibraryScanner {
         context: Context,
         enrichWithTmdb: Boolean = true,
         maxTmdbLookups: Int = 50,
-        hideNonMediaClips: Boolean = true
+        hideNonMediaClips: Boolean = true,
+        requireMetadata: Boolean = true
     ): UltraLibraryState = withContext(Dispatchers.IO) {
         try {
             val prefsStore = UltraPrefsStore(context)
@@ -122,17 +123,27 @@ object UltraLibraryScanner {
                 withLocalState
             }
 
+            val strictMetaFilter = enrichWithTmdb && requireMetadata
+
             val movies = enrichedItems
                 .filter { item ->
                     item.kind == MediaKind.MOVIE &&
-                        (!hideNonMediaClips || !isNonMediaClip(item))
+                        (!hideNonMediaClips || !isNonMediaClip(item)) &&
+                        (!strictMetaFilter || item.tmdb != null)
                 }
                 .sortedBy { (it.tmdb?.title ?: it.displayTitle).lowercase(Locale.ROOT) }
 
             val series = buildSeriesGroups(enrichedItems, overrides)
+                .filter { group -> !strictMetaFilter || group.tmdb != null }
+
+            val matchedSeriesKeys = series.map { it.key }.toHashSet()
 
             val continueWatching = enrichedItems
-                .filter { it.kind != MediaKind.OTHER && it.progress?.isInProgress == true }
+                .filter { item ->
+                    item.kind != MediaKind.OTHER &&
+                        item.progress?.isInProgress == true &&
+                        (!strictMetaFilter || item.tmdb != null || item.seriesKey in matchedSeriesKeys)
+                }
                 .sortedByDescending { it.progress?.lastPlayedEpochMs ?: 0L }
 
             UltraLibraryState(
