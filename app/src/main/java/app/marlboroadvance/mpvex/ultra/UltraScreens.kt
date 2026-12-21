@@ -67,6 +67,7 @@ private val AmoledBorder = Color(0xFF26262E)
 private val AccentCyan = Color(0xFF26C6DA)
 private val TextPrimary = Color(0xFFF5F5F7)
 private val TextMuted = Color(0xFF9E9EA8)
+private const val GRID_COLUMNS = 3
 
 @Composable
 fun UltraLibraryScreen(
@@ -161,6 +162,9 @@ private fun HomeTabContent(
     onOpenMovieDetail: (MediaItem) -> Unit,
     onOpenSeriesDetail: (SeriesGroup) -> Unit
 ) {
+    val seriesRows = remember(state.series) { state.series.chunked(GRID_COLUMNS) }
+    val movieRows = remember(state.movies) { state.movies.chunked(GRID_COLUMNS) }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = 104.dp)
@@ -222,11 +226,18 @@ private fun HomeTabContent(
         if (state.series.isNotEmpty()) {
             item {
                 RailHeader(title = "Shows", count = state.series.size)
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
+            }
+            items(
+                items = seriesRows,
+                key = { row -> "srow_${row.joinToString("_") { it.key }}" }
+            ) { row ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(state.series, key = { it.key }) { group ->
+                    for (group in row) {
                         val poster = group.tmdb?.posterPath
                             ?: group.episodes.firstNotNullOfOrNull { it.tmdb?.posterPath }
                             ?: group.tmdb?.backdropPath
@@ -235,8 +246,12 @@ private fun HomeTabContent(
                             title = title,
                             posterUrl = poster,
                             progressFraction = 0f,
+                            modifier = Modifier.weight(1f),
                             onClick = { onOpenSeriesDetail(group) }
                         )
+                    }
+                    repeat(GRID_COLUMNS - row.size) {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
             }
@@ -245,19 +260,30 @@ private fun HomeTabContent(
         if (state.movies.isNotEmpty()) {
             item {
                 RailHeader(title = "Movies", count = state.movies.size)
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp),
+            }
+            items(
+                items = movieRows,
+                key = { row -> "mrow_${row.joinToString("_") { it.id }}" }
+            ) { row ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(state.movies, key = { it.id }) { movie ->
+                    for (movie in row) {
                         val poster = movie.tmdb?.posterPath ?: movie.tmdb?.backdropPath
                         val title = movie.tmdb?.title ?: movie.displayTitle
                         PosterCard(
                             title = title,
                             posterUrl = poster,
                             progressFraction = movie.progress?.progressFraction ?: 0f,
+                            modifier = Modifier.weight(1f),
                             onClick = { onOpenMovieDetail(movie) }
                         )
+                    }
+                    repeat(GRID_COLUMNS - row.size) {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
             }
@@ -525,20 +551,19 @@ private fun PosterCard(
     title: String,
     posterUrl: String?,
     progressFraction: Float,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Column(
-        modifier = Modifier
-            .width(136.dp)
-            .clickable(onClick = onClick)
+        modifier = modifier.clickable(onClick = onClick)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(2f / 3f)
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(14.dp))
                 .background(AmoledElevated)
-                .border(1.dp, AmoledBorder, RoundedCornerShape(16.dp))
+                .border(1.dp, AmoledBorder, RoundedCornerShape(14.dp))
         ) {
             if (!posterUrl.isNullOrBlank()) {
                 AsyncImage(
@@ -556,7 +581,7 @@ private fun PosterCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .padding(10.dp)
+                        .padding(8.dp)
                 )
             }
             if (progressFraction > 0f) {
@@ -574,7 +599,7 @@ private fun PosterCard(
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = title,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodySmall,
             color = TextPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -614,6 +639,9 @@ private fun SearchTabContent(
     onOpenMovieDetail: (MediaItem) -> Unit,
     onOpenSeriesDetail: (SeriesGroup) -> Unit
 ) {
+    val seriesRows = remember(series) { series.chunked(GRID_COLUMNS) }
+    val movieRows = remember(movies) { movies.chunked(GRID_COLUMNS) }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -634,36 +662,28 @@ private fun SearchTabContent(
 
         if (series.isNotEmpty()) {
             item { Text("Shows", style = MaterialTheme.typography.titleMedium, color = AccentCyan) }
-            items(series, key = { "s_${it.key}" }) { group ->
-                Surface(
-                    onClick = { onOpenSeriesDetail(group) },
-                    shape = RoundedCornerShape(14.dp),
-                    color = AmoledSurface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, AmoledBorder, RoundedCornerShape(14.dp))
+            items(
+                items = seriesRows,
+                key = { row -> "ssrow_${row.joinToString("_") { it.key }}" }
+            ) { row ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(46.dp)
-                                .aspectRatio(2f / 3f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(AmoledElevated)
-                        ) {
-                            val url = group.tmdb?.posterPath ?: group.tmdb?.backdropPath
-                            if (!url.isNullOrBlank()) {
-                                AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                            }
-                        }
-                        Column {
-                            Text(group.tmdb?.title ?: group.title, color = TextPrimary, fontWeight = FontWeight.SemiBold)
-                            Text("${group.episodeCount} episodes", color = TextMuted, style = MaterialTheme.typography.bodySmall)
-                        }
+                    for (group in row) {
+                        val poster = group.tmdb?.posterPath
+                            ?: group.episodes.firstNotNullOfOrNull { it.tmdb?.posterPath }
+                            ?: group.tmdb?.backdropPath
+                        PosterCard(
+                            title = group.tmdb?.title ?: group.title,
+                            posterUrl = poster,
+                            progressFraction = 0f,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onOpenSeriesDetail(group) }
+                        )
+                    }
+                    repeat(GRID_COLUMNS - row.size) {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
             }
@@ -671,36 +691,26 @@ private fun SearchTabContent(
 
         if (movies.isNotEmpty()) {
             item { Text("Movies", style = MaterialTheme.typography.titleMedium, color = AccentCyan) }
-            items(movies, key = { "m_${it.id}" }) { movie ->
-                Surface(
-                    onClick = { onOpenMovieDetail(movie) },
-                    shape = RoundedCornerShape(14.dp),
-                    color = AmoledSurface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, AmoledBorder, RoundedCornerShape(14.dp))
+            items(
+                items = movieRows,
+                key = { row -> "smrow_${row.joinToString("_") { it.id }}" }
+            ) { row ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(46.dp)
-                                .aspectRatio(2f / 3f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(AmoledElevated)
-                        ) {
-                            val url = movie.tmdb?.posterPath ?: movie.tmdb?.backdropPath
-                            if (!url.isNullOrBlank()) {
-                                AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                            }
-                        }
-                        Column {
-                            Text(movie.tmdb?.title ?: movie.displayTitle, color = TextPrimary, fontWeight = FontWeight.SemiBold)
-                            Text(movie.fileName, color = TextMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                    for (movie in row) {
+                        val poster = movie.tmdb?.posterPath ?: movie.tmdb?.backdropPath
+                        PosterCard(
+                            title = movie.tmdb?.title ?: movie.displayTitle,
+                            posterUrl = poster,
+                            progressFraction = movie.progress?.progressFraction ?: 0f,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onOpenMovieDetail(movie) }
+                        )
+                    }
+                    repeat(GRID_COLUMNS - row.size) {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
             }
