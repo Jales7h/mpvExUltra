@@ -208,6 +208,8 @@ dependencies {
   implementation(libs.kotlinx.immutable.collections)
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.okhttp)
+  implementation("io.coil-kt:coil-compose:2.7.0")
+  
 
   implementation(libs.truetype.parser)
   implementation(libs.fsaf)
