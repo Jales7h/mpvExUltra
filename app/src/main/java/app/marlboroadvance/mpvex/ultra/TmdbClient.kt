@@ -2,6 +2,7 @@ package app.marlboroadvance.mpvex.ultra
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -9,10 +10,11 @@ import java.net.URLEncoder
 
 object TmdbClient {
 
-    private const val IMAGE_BASE = "https://image.tmdb.org/t/p/w500"
+    private const val POSTER_BASE = "https://image.tmdb.org/t/p/w500"
     private const val BACKDROP_BASE = "https://image.tmdb.org/t/p/w780"
+    private const val PROFILE_BASE = "https://image.tmdb.org/t/p/w185"
+    private const val STILL_BASE = "https://image.tmdb.org/t/p/w500"
 
-    // TMDb v4 Read Access Token (JWT)
     private const val DEFAULT_READ_ACCESS_TOKEN =
         "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiIyNGJjYzA0MDJmMDFjMWJiMjk3Nzc2NmNiODBiOTQ2YyIsIm5iZiI6MTc5NjIwOTc1My44NjcsInN1YiI6IjZiMGZmYzU5NmQzMWMxOWNkZTlkYTM0NSIsInNjb3BlcyI6WyJhcGlfcmVhZCJdLCJ2ZXJzaW9uIjoxfQ.ixXUtubPJhzD00tTLqIkWj3mP7N5IoxqEc1A14mbO3M"
 
@@ -20,67 +22,207 @@ object TmdbClient {
         query: String,
         kind: MediaKind,
         bearerToken: String = DEFAULT_READ_ACCESS_TOKEN
-    ): TmdbMeta? = withContext(Dispatchers.IO) {
-        val trimmedQuery = query.trim()
-        val token = bearerToken.trim()
-        if (token.isBlank() || trimmedQuery.isBlank()) return@withContext null
+    ): TmdbMeta? = searchCandidates(query, kind, limit = 1, bearerToken = bearerToken).firstOrNull()
 
+    suspend fun searchCandidates(
+        query: String,
+        kind: MediaKind,
+        limit: Int = 12,
+        bearerToken: String = DEFAULT_READ_ACCESS_TOKEN
+    ): List<TmdbMeta> = withContext(Dispatchers.IO) {
+        val trimmedQuery = query.trim()
+        if (trimmedQuery.isBlank() || limit <= 0) return@withContext emptyList()
         val endpoint = if (kind == MediaKind.SERIES_EPISODE) "tv" else "movie"
         val encoded = URLEncoder.encode(trimmedQuery, "UTF-8")
-        val urlString = "https://api.themoviedb.org/3/search/$endpoint?query=$encoded"
+        val json = getJson("https://api.themoviedb.org/3/search/$endpoint?query=$encoded&include_adult=false", bearerToken)
+            ?: return@withContext emptyList()
+        val results = json.optJSONArray("results") ?: return@withContext emptyList()
+        val count = minOf(results.length(), limit)
+        val out = ArrayList<TmdbMeta>(count)
+        for (i in 0 until count) {
+            val obj = results.optJSONObject(i) ?: continue
+            parseMeta(obj, trimmedQuery)?.let { out += it }
+        }
+        out
+    }
 
+    suspend fun fetchDetails(
+        tmdbId: Int,
+        kind: MediaKind,
+        bearerToken: String = DEFAULT_READ_ACCESS_TOKEN
+    ): TmdbDetails? = withContext(Dispatchers.IO) {
+        if (tmdbId <= 0) return@withContext null
+        val endpoint = if (kind == MediaKind.SERIES_EPISODE) "tv" else "movie"
+        val json = getJson(
+            "https://api.themoviedb.org/3/$endpoint/$tmdbId?append_to_response=credits",
+            bearerToken
+        ) ?: return@withContext null
+
+        val genresArray = json.optJSONArray("genres") ?: JSONArray()
+        val genres = buildList {
+            for (i in 0 until genresArray.length()) {
+                val g = genresArray.optJSONObject(i)?.optString("name").orEmpty()
+                if (g.isNotBlank()) add(g)
+            }
+        }
+
+        val runtime = if (kind == MediaKind.SERIES_EPISODE) {
+            val epRun = json.optJSONArray("episode_run_time")
+            if (epRun != null && epRun.length() > 0) epRun.optInt(0).takeIf { it > 0 } else null
+        } else {
+            json.optInt("runtime", 0).takeIf { it > 0 }
+        }
+
+        val releaseDate = json.optString("release_date")
+            .ifBlank { json.optString("first_air_date") }
+            .takeIf { it.isNotBlank() && it != "null" }
+
+        val rating = if (json.isNull("vote_average")) null else {
+            json.optDouble("vote_average", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
+        }
+
+        val castArray = json.optJSONObject("credits")?.optJSONArray("cast") ?: JSONArray()
+        val cast = buildList {
+            val limit = minOf(castArray.length(), 15)
+            for (i in 0 until limit) {
+                val c = castArray.optJSONObject(i) ?: continue
+                val id = c.optInt("id", -1)
+                val name = c.optString("name").orEmpty()
+                if (id == -1 || name.isBlank()) continue
+                val profile = c.optString("profile_path")
+                    .takeIf { it.isNotBlank() && it != "null" }
+                    ?.let { "$PROFILE_BASE$it" }
+                add(
+                    CastMember(
+                        id = id,
+                        name = name,
+                        character = c.optString("character").orEmpty(),
+                        profilePath = profile
+                    )
+                )
+            }
+        }
+
+        val seasonsArray = json.optJSONArray("seasons") ?: JSONArray()
+        val seasons = buildList {
+            if (kind == MediaKind.SERIES_EPISODE) {
+                for (i in 0 until seasonsArray.length()) {
+                    val s = seasonsArray.optJSONObject(i) ?: continue
+                    val number = s.optInt("season_number", -1)
+                    if (number < 0) continue
+                    val epCount = s.optInt("episode_count", 0)
+                    val poster = s.optString("poster_path")
+                        .takeIf { it.isNotBlank() && it != "null" }
+                        ?.let { "$POSTER_BASE$it" }
+                    add(
+                        TmdbSeasonSummary(
+                            seasonNumber = number,
+                            name = s.optString("name").ifBlank { "Season $number" },
+                            episodeCount = epCount,
+                            posterPath = poster
+                        )
+                    )
+                }
+            }
+        }
+
+        TmdbDetails(
+            id = tmdbId,
+            genres = genres,
+            runtimeMinutes = runtime,
+            releaseDate = releaseDate,
+            voteAverage = rating,
+            cast = cast,
+            seasons = seasons
+        )
+    }
+
+    suspend fun fetchSeasonEpisodes(
+        tvId: Int,
+        seasonNumber: Int,
+        bearerToken: String = DEFAULT_READ_ACCESS_TOKEN
+    ): List<TmdbEpisodeMeta> = withContext(Dispatchers.IO) {
+        if (tvId <= 0 || seasonNumber < 0) return@withContext emptyList()
+        val json = getJson(
+            "https://api.themoviedb.org/3/tv/$tvId/season/$seasonNumber",
+            bearerToken
+        ) ?: return@withContext emptyList()
+        val episodes = json.optJSONArray("episodes") ?: return@withContext emptyList()
+        buildList {
+            for (i in 0 until episodes.length()) {
+                val e = episodes.optJSONObject(i) ?: continue
+                val epNum = e.optInt("episode_number", -1)
+                if (epNum < 0) continue
+                val still = e.optString("still_path")
+                    .takeIf { it.isNotBlank() && it != "null" }
+                    ?.let { "$STILL_BASE$it" }
+                val rating = if (e.isNull("vote_average")) null else {
+                    e.optDouble("vote_average", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
+                }
+                add(
+                    TmdbEpisodeMeta(
+                        seasonNumber = seasonNumber,
+                        episodeNumber = epNum,
+                        name = e.optString("name").ifBlank { "Episode $epNum" },
+                        overview = e.optString("overview").takeIf { it.isNotBlank() && it != "null" },
+                        airDate = e.optString("air_date").takeIf { it.isNotBlank() && it != "null" },
+                        runtimeMinutes = e.optInt("runtime", 0).takeIf { it > 0 },
+                        voteAverage = rating,
+                        stillPath = still
+                    )
+                )
+            }
+        }
+    }
+
+    private fun getJson(urlString: String, bearerToken: String): JSONObject? {
+        val token = bearerToken.trim()
+        if (token.isBlank()) return null
         val connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             setRequestProperty("Authorization", "Bearer $token")
             setRequestProperty("Accept", "application/json")
-            connectTimeout = 6000
-            readTimeout = 6000
+            connectTimeout = 7000
+            readTimeout = 7000
         }
-
-        try {
-            if (connection.responseCode != HttpURLConnection.HTTP_OK) return@withContext null
-
-            val body = connection.inputStream.bufferedReader().use { it.readText() }
-            val root = JSONObject(body)
-            val results = root.optJSONArray("results") ?: return@withContext null
-            if (results.length() == 0) return@withContext null
-
-            val first = results.getJSONObject(0)
-            val id = first.optInt("id", -1)
-            if (id == -1) return@withContext null
-
-            val title = first.optString("title")
-                .ifBlank { first.optString("name") }
-                .ifBlank { trimmedQuery }
-
-            val date = first.optString("release_date")
-                .ifBlank { first.optString("first_air_date") }
-            val year = date.take(4).ifBlank { null }
-
-            val posterPath = first.optString("poster_path")
-                .takeIf { it.isNotBlank() && it != "null" }
-                ?.let { "$IMAGE_BASE$it" }
-            val backdropPath = first.optString("backdrop_path")
-                .takeIf { it.isNotBlank() && it != "null" }
-                ?.let { "$BACKDROP_BASE$it" }
-            val overview = first.optString("overview")
-                .takeIf { it.isNotBlank() && it != "null" }
-            val rating = first.optDouble("vote_average", Double.NaN)
-                .takeIf { !it.isNaN() && it > 0.0 }
-
-            TmdbMeta(
-                id = id,
-                title = title,
-                posterPath = posterPath,
-                backdropPath = backdropPath,
-                overview = overview,
-                voteAverage = rating,
-                year = year
-            )
+        return try {
+            if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
+            val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            JSONObject(body)
         } catch (_: Exception) {
             null
         } finally {
             connection.disconnect()
         }
+    }
+
+    private fun parseMeta(obj: JSONObject, fallbackTitle: String): TmdbMeta? {
+        val id = obj.optInt("id", -1)
+        if (id == -1) return null
+        val title = obj.optString("title")
+            .ifBlank { obj.optString("name") }
+            .ifBlank { fallbackTitle }
+        val date = obj.optString("release_date").ifBlank { obj.optString("first_air_date") }
+        val year = date.take(4).takeIf { it.length == 4 && it.all(Char::isDigit) }
+        val posterPath = obj.optString("poster_path")
+            .takeIf { it.isNotBlank() && it != "null" }
+            ?.let { if (it.startsWith("http")) it else "$POSTER_BASE$it" }
+        val backdropPath = obj.optString("backdrop_path")
+            .takeIf { it.isNotBlank() && it != "null" }
+            ?.let { if (it.startsWith("http")) it else "$BACKDROP_BASE$it" }
+        val overview = obj.optString("overview").takeIf { it.isNotBlank() && it != "null" }
+        val rating = if (obj.isNull("vote_average")) null else {
+            obj.optDouble("vote_average", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
+        }
+        return TmdbMeta(
+            id = id,
+            title = title,
+            posterPath = posterPath,
+            backdropPath = backdropPath,
+            overview = overview,
+            voteAverage = rating,
+            year = year,
+            isManualOverride = false
+        )
     }
 }
