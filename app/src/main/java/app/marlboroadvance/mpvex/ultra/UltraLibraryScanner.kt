@@ -20,7 +20,11 @@ object UltraLibraryScanner {
         pattern = """(?i)\b(season|s\d{1,2}|episodes?|anime|series)\b"""
     )
     private val noiseRegex = Regex(
-        pattern = """(?i)\b(2160p|1080p|720p|480p|web-?dl|webrip|bluray|brrip|hdrip|x264|x265|hevc|av1|aac|ddp5?\.?1|10bit|dual.?audio|hindi|eng|sub|esub|yts|rarbg)\b"""
+        pattern = """(?i)\b(2160p|1080p|720p|480p|web-?dl|webrip|bluray|brrip|hdrip|hdcam|camrip|x264|x265|hevc|av1|aac|ddp5?\.?1|10bit|8bit|dual.?audio|hindi|eng|sub|esub|yts|rarbg|desiremovies|vegamovies|hdhub4u|mkvcinemas|psa|pahe|my|part|vol|volume)\b"""
+    )
+    private val yearRegex = Regex("""\b(19\d{2}|20\d{2})\b""")
+    private val cameraClipRegex = Regex(
+        pattern = """(?i)^(vid[_-]?\d{8}[_-]?\d{4,6}|img[_-]?\d{8}|pxl[_-]?\d{8}|screen[_-]?recording|record[_-]?\d{6}|whatsapp\s*video).*"""
     )
     private val genericFolders = setOf(
         "download", "downloads", "movies", "video", "videos", "dcim", "telegram", "0", "emulated", "storage"
@@ -28,50 +32,107 @@ object UltraLibraryScanner {
 
     fun cleanTitle(rawName: String): String {
         val noExt = rawName.substringBeforeLast('.', rawName)
-        val normalized = noExt.replace('.', ' ').replace('_', ' ')
+        val normalized = noExt
+            .replace('.', ' ')
+            .replace('_', ' ')
+            .replace('-', ' ')
         val cut = seasonEpisodeRegex.find(normalized)?.range?.first ?: normalized.length
         val cleaned = normalized.substring(0, cut)
-            .replace(Regex("""[\[\]()]"""), " ")
+            .replace(Regex("""[\[\](){}]"""), " ")
             .replace(noiseRegex, " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
         if (cleaned.isBlank()) return ""
-        return cleaned.lowercase(Locale.ROOT)
-            .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
+        return cleaned.split(" ")
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { token ->
+                if (yearRegex.matches(token)) {
+                    token
+                } else {
+                    token.lowercase(Locale.ROOT)
+                        .replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString() }
+                }
+            }
+    }
+
+    /**
+     * Cuts trailing site/part noise and keeps the title up to the first 4-digit year
+     * (when present), so queries like "Backrooms 2026 desiremovies my" become "Backrooms 2026".
+     */
+    fun buildSearchQuery(rawTitleOrFileName: String): String {
+        val base = cleanTitle(rawTitleOrFileName)
+        if (base.isBlank()) return ""
+
+        val yearMatch = yearRegex.find(base)
+        val upToYear = if (yearMatch != null) {
+            base.substring(0, yearMatch.range.last + 1).trim()
+        } else {
+            base
+        }
+
+        val words = upToYear.split(" ").filter { it.isNotBlank() }
+        val trimmedWords = if (yearMatch == null && words.size > 4) {
+            words.take(4)
+        } else {
+            words
+        }
+        return trimmedWords.joinToString(" ").trim()
     }
 
     suspend fun scanLibrary(
         context: Context,
         enrichWithTmdb: Boolean = true,
-        maxTmdbLookups: Int = 25
+        maxTmdbLookups: Int = 35,
+        hideNonMediaClips: Boolean = true
     ): UltraLibraryState = withContext(Dispatchers.IO) {
         try {
+            val prefsStore = UltraPrefsStore(context)
+            val overrides = prefsStore.getAllManualOverrides()
+            val progressMap = prefsStore.getAllProgress()
+
             val rawItems = queryMediaStore(context)
             if (rawItems.isEmpty()) {
                 return@withContext UltraLibraryState(
                     isLoading = false,
                     movies = emptyList(),
                     series = emptyList(),
+                    continueWatching = emptyList(),
                     errorMessage = null
                 )
             }
 
+            val withLocalState = rawItems.map { item ->
+                val progress = progressMap[item.uriString]
+                val overrideMeta = findOverride(item, overrides)
+                item.copy(
+                    progress = progress,
+                    tmdb = overrideMeta ?: item.tmdb
+                )
+            }
+
             val enrichedItems = if (enrichWithTmdb) {
-                enrichMetadata(rawItems, maxTmdbLookups)
+                enrichMetadata(withLocalState, maxTmdbLookups)
             } else {
-                rawItems
+                withLocalState
             }
 
             val movies = enrichedItems
-                .filter { it.kind == MediaKind.MOVIE }
-                .sortedBy { it.displayTitle.lowercase(Locale.ROOT) }
+                .filter { item ->
+                    item.kind == MediaKind.MOVIE && (!hideNonMediaClips || !isNonMediaClip(item))
+                }
+                .sortedBy { (it.tmdb?.title ?: it.displayTitle).lowercase(Locale.ROOT) }
 
-            val series = buildSeriesGroups(enrichedItems)
+            val series = buildSeriesGroups(enrichedItems, overrides)
+
+            val continueWatching = enrichedItems
+                .filter { it.kind != MediaKind.OTHER && it.progress?.isInProgress == true }
+                .sortedByDescending { it.progress?.lastPlayedEpochMs ?: 0L }
 
             UltraLibraryState(
                 isLoading = false,
                 movies = movies,
                 series = series,
+                continueWatching = continueWatching,
                 errorMessage = null
             )
         } catch (e: Exception) {
@@ -79,9 +140,26 @@ object UltraLibraryScanner {
                 isLoading = false,
                 movies = emptyList(),
                 series = emptyList(),
+                continueWatching = emptyList(),
                 errorMessage = e.message ?: "Failed to scan local library"
             )
         }
+    }
+
+    private fun findOverride(item: MediaItem, overrides: Map<String, TmdbMeta>): TmdbMeta? {
+        overrides["movie:${item.uriString}"]?.let { return it }
+        val sKey = item.seriesKey
+        if (!sKey.isNullOrBlank()) {
+            overrides["tv:$sKey"]?.let { return it }
+        }
+        return null
+    }
+
+    private fun isNonMediaClip(item: MediaItem): Boolean {
+        if (item.kind == MediaKind.OTHER) return true
+        val name = item.fileName.trim()
+        if (cameraClipRegex.matches(name)) return true
+        return item.durationMs in 1L until 180_000L && item.tmdb == null
     }
 
     private fun queryMediaStore(context: Context): List<MediaItem> {
@@ -106,8 +184,8 @@ object UltraLibraryScanner {
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idCol)
                 val fileName = cursor.getString(nameCol) ?: continue
-                val sizeBytes = cursor.getLong(sizeCol)
-                val durationMs = cursor.getLong(durationCol)
+                val sizeBytes = cursor.getLong(sizeCol).coerceAtLeast(0L)
+                val durationMs = cursor.getLong(durationCol).coerceAtLeast(0L)
                 val relativePath = cursor.getString(pathCol).orEmpty()
 
                 val contentUri = ContentUris.withAppendedId(collection, id)
@@ -129,8 +207,13 @@ object UltraLibraryScanner {
                     episode != null ||
                     (folderName != null && seriesFolderRegex.containsMatchIn(folderName))
 
-                val kind = if (isSeries) MediaKind.SERIES_EPISODE else MediaKind.MOVIE
-                val title = cleanTitle(fileName).ifBlank { fileName }
+                val kind = when {
+                    cameraClipRegex.matches(fileName.trim()) -> MediaKind.OTHER
+                    isSeries -> MediaKind.SERIES_EPISODE
+                    else -> MediaKind.MOVIE
+                }
+
+                val title = cleanTitle(fileName).ifBlank { fileName.substringBeforeLast('.', fileName) }
 
                 val seriesKey = if (isSeries) {
                     val base = folderName?.let { cleanTitle(it) }
@@ -169,25 +252,28 @@ object UltraLibraryScanner {
         var lookups = 0
 
         return items.map { item ->
-            val cacheKey = if (item.kind == MediaKind.SERIES_EPISODE && item.seriesKey != null) {
-                "tv:${item.seriesKey}"
+            if (item.kind == MediaKind.OTHER) return@map item
+            if (item.tmdb?.isManualOverride == true) return@map item
+
+            val query = if (item.kind == MediaKind.SERIES_EPISODE && item.seriesKey != null) {
+                buildSearchQuery(item.seriesKey.replace('_', ' '))
             } else {
-                "movie:${item.displayTitle.lowercase(Locale.ROOT)}"
+                buildSearchQuery(item.displayTitle)
             }
+
+            if (query.isBlank()) return@map item
+
+            val cacheKey = "${if (item.kind == MediaKind.SERIES_EPISODE) "tv" else "movie"}:${query.lowercase(Locale.ROOT)}"
 
             val meta = when {
                 cache.containsKey(cacheKey) -> cache[cacheKey]
-                lookups >= maxLookups -> null
+                lookups >= maxLookups -> item.tmdb
                 else -> {
                     lookups++
-                    val query = if (item.kind == MediaKind.SERIES_EPISODE) {
-                        cacheKey.removePrefix("tv:").replace('_', ' ')
-                    } else {
-                        item.displayTitle
-                    }
                     val fetched = TmdbClient.searchMeta(query = query, kind = item.kind)
-                    cache[cacheKey] = fetched
-                    fetched
+                    val resolved = fetched ?: item.tmdb
+                    cache[cacheKey] = resolved
+                    resolved
                 }
             }
 
@@ -195,7 +281,10 @@ object UltraLibraryScanner {
         }
     }
 
-    private fun buildSeriesGroups(items: List<MediaItem>): List<SeriesGroup> {
+    private fun buildSeriesGroups(
+        items: List<MediaItem>,
+        overrides: Map<String, TmdbMeta>
+    ): List<SeriesGroup> {
         return items
             .filter { it.kind == MediaKind.SERIES_EPISODE && !it.seriesKey.isNullOrBlank() }
             .groupBy { it.seriesKey!! }
@@ -205,15 +294,27 @@ object UltraLibraryScanner {
                         .thenBy { it.episodeNumber ?: Int.MAX_VALUE }
                         .thenBy { it.displayTitle }
                 )
-                val meta = sorted.firstNotNullOfOrNull { it.tmdb }
+                val overrideMeta = overrides["tv:$key"]
+                val meta = overrideMeta ?: sorted.firstNotNullOfOrNull { it.tmdb }
                 val title = meta?.title
                     ?: key.replace('_', ' ')
-                        .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
+                        .split(" ")
+                        .filter { it.isNotBlank() }
+                        .joinToString(" ") { token ->
+                            token.lowercase(Locale.ROOT)
+                                .replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString() }
+                        }
 
                 SeriesGroup(
                     key = key,
                     title = title,
-                    episodes = sorted,
+                    episodes = sorted.map { ep ->
+                        if (overrideMeta != null && ep.tmdb?.isManualOverride != true) {
+                            ep.copy(tmdb = overrideMeta)
+                        } else {
+                            ep
+                        }
+                    },
                     tmdb = meta
                 )
             }
