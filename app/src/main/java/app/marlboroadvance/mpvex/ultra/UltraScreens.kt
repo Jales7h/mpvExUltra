@@ -27,13 +27,14 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -69,6 +70,7 @@ import java.util.Locale
 private val AmoledBlack = Color(0xFF000000)
 private val GlassSurface = Color(0xFF141418).copy(alpha = 0.78f)
 private val GlassElevated = Color(0xFF1C1C22).copy(alpha = 0.90f)
+private val BadgeGlass = Color(0xFF18181D).copy(alpha = 0.76f)
 private val GlassSheenBorder = Brush.verticalGradient(
     colors = listOf(
         Color.White.copy(alpha = 0.24f),
@@ -83,10 +85,11 @@ private val GlassPillBorder = Brush.horizontalGradient(
     )
 )
 private val PureWhite = Color(0xFFFFFFFF)
+private val StarGold = Color(0xFFFFC107)
 private val TextPrimary = Color(0xFFFFFFFF)
 private val TextSecondary = Color(0xFFF2F2F7)
 private val TextMuted = Color(0xFFB4B4C0)
-private const val GRID_COLUMNS = 3
+private const val GRID_COLUMNS = 2
 
 @Composable
 fun UltraLibraryScreen(
@@ -234,7 +237,7 @@ private fun HomeTabContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 18.dp, end = 18.dp, top = 22.dp, bottom = 12.dp),
+                        .padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -253,7 +256,7 @@ private fun HomeTabContent(
                 }
 
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 18.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     items(state.continueWatching, key = { it.id }) { item ->
@@ -275,7 +278,7 @@ private fun HomeTabContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 8.dp),
+                        .padding(horizontal = 16.dp, vertical = 7.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     for (group in row) {
@@ -285,14 +288,15 @@ private fun HomeTabContent(
                         val groupProgress = group.episodes
                             .mapNotNull { it.progress?.progressFraction }
                             .maxOrNull() ?: 0f
-                        GlassPosterCard(
+                        OverlayPosterCard(
                             title = group.tmdb?.title ?: group.title,
                             year = group.tmdb?.year,
+                            rating = group.tmdb?.voteAverage,
                             posterUrl = poster,
                             progressFraction = groupProgress,
                             modifier = Modifier.weight(1f),
                             onClick = { onOpenSeriesDetail(group) },
-                            onMenuClick = { onOpenSeriesDetail(group) }
+                            onActionClick = { onOpenSeriesDetail(group) }
                         )
                     }
                     repeat(GRID_COLUMNS - row.size) {
@@ -311,19 +315,20 @@ private fun HomeTabContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 8.dp),
+                        .padding(horizontal = 16.dp, vertical = 7.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     for (movie in row) {
                         val poster = movie.tmdb?.posterPath ?: movie.tmdb?.backdropPath
-                        GlassPosterCard(
+                        OverlayPosterCard(
                             title = movie.tmdb?.title ?: movie.displayTitle,
                             year = movie.tmdb?.year,
+                            rating = movie.tmdb?.voteAverage,
                             posterUrl = poster,
                             progressFraction = movie.progress?.progressFraction ?: 0f,
                             modifier = Modifier.weight(1f),
                             onClick = { onOpenMovieDetail(movie) },
-                            onMenuClick = { onOpenMovieDetail(movie) }
+                            onActionClick = { onOpenMovieDetail(movie) }
                         )
                     }
                     repeat(GRID_COLUMNS - row.size) {
@@ -369,6 +374,153 @@ private fun HomeTabContent(
                         Text("Rescan library", fontWeight = FontWeight.SemiBold)
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverlayPosterCard(
+    title: String,
+    year: String?,
+    rating: Double?,
+    posterUrl: String?,
+    progressFraction: Float,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+    onActionClick: (() -> Unit)? = null
+) {
+    Box(
+        modifier = modifier
+            .aspectRatio(2f / 3f)
+            .clip(RoundedCornerShape(20.dp))
+            .background(GlassSurface)
+            .border(1.dp, GlassSheenBorder, RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick)
+    ) {
+        if (!posterUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = posterUrl,
+                contentDescription = title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextSecondary,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(14.dp)
+            )
+        }
+
+        // Bottom scrim so title & year stay crisp over light or bright posters
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        0.52f to Color.Transparent,
+                        0.78f to AmoledBlack.copy(alpha = 0.72f),
+                        1.0f to AmoledBlack.copy(alpha = 0.94f)
+                    )
+                )
+        )
+
+        // Top row: '+' action pill + rating pill
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .fillMaxWidth()
+                .padding(10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (onActionClick != null) {
+                Surface(
+                    onClick = onActionClick,
+                    shape = CircleShape,
+                    color = BadgeGlass,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = "Details",
+                            tint = TextPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            } else {
+                Spacer(modifier = Modifier.size(34.dp))
+            }
+
+            if (rating != null && rating > 0.0) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = BadgeGlass
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Star,
+                            contentDescription = null,
+                            tint = StarGold,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = String.format(Locale.US, "%.1f", rating),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        // Bottom overlay: Title + Year + optional thin progress bar
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = year?.takeIf { it.isNotBlank() } ?: "—",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary.copy(alpha = 0.85f),
+                maxLines = 1
+            )
+            if (progressFraction > 0f) {
+                Spacer(modifier = Modifier.height(4.dp))
+                LinearProgressIndicator(
+                    progress = { progressFraction.coerceIn(0f, 1f) },
+                    color = PureWhite,
+                    trackColor = Color.White.copy(alpha = 0.22f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.5.dp)
+                        .clip(CircleShape)
+                )
             }
         }
     }
@@ -619,105 +771,11 @@ private fun ContinueWatchingGlassCard(
 }
 
 @Composable
-private fun GlassPosterCard(
-    title: String,
-    year: String?,
-    posterUrl: String?,
-    progressFraction: Float,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-    onMenuClick: (() -> Unit)? = null
-) {
-    Column(
-        modifier = modifier.clickable(onClick = onClick)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(2f / 3f)
-                .clip(RoundedCornerShape(16.dp))
-                .background(GlassSurface)
-                .border(1.dp, GlassSheenBorder, RoundedCornerShape(16.dp))
-        ) {
-            if (!posterUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = posterUrl,
-                    contentDescription = title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(10.dp)
-                )
-            }
-        }
-
-        if (progressFraction > 0f) {
-            Spacer(modifier = Modifier.height(6.dp))
-            LinearProgressIndicator(
-                progress = { progressFraction.coerceIn(0f, 1f) },
-                color = PureWhite,
-                trackColor = Color.White.copy(alpha = 0.16f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(3.dp)
-                    .clip(CircleShape)
-            )
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodyMedium,
-            color = TextPrimary,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 3.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = year?.takeIf { it.isNotBlank() } ?: "—",
-                style = MaterialTheme.typography.labelMedium,
-                color = TextMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (onMenuClick != null) {
-                Icon(
-                    imageVector = Icons.Filled.MoreVert,
-                    contentDescription = "Options",
-                    tint = TextSecondary,
-                    modifier = Modifier
-                        .size(18.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onMenuClick)
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun SectionHeading(title: String, count: Int) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 18.dp, end = 18.dp, top = 22.dp, bottom = 10.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -752,7 +810,7 @@ private fun SearchTabContent(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
-            .padding(horizontal = 18.dp),
+            .padding(horizontal = 16.dp),
         contentPadding = PaddingValues(top = 14.dp, bottom = 114.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -800,14 +858,15 @@ private fun SearchTabContent(
                         val groupProgress = group.episodes
                             .mapNotNull { it.progress?.progressFraction }
                             .maxOrNull() ?: 0f
-                        GlassPosterCard(
+                        OverlayPosterCard(
                             title = group.tmdb?.title ?: group.title,
                             year = group.tmdb?.year,
+                            rating = group.tmdb?.voteAverage,
                             posterUrl = poster,
                             progressFraction = groupProgress,
                             modifier = Modifier.weight(1f),
                             onClick = { onOpenSeriesDetail(group) },
-                            onMenuClick = { onOpenSeriesDetail(group) }
+                            onActionClick = { onOpenSeriesDetail(group) }
                         )
                     }
                     repeat(GRID_COLUMNS - row.size) {
@@ -837,14 +896,15 @@ private fun SearchTabContent(
                 ) {
                     for (movie in row) {
                         val poster = movie.tmdb?.posterPath ?: movie.tmdb?.backdropPath
-                        GlassPosterCard(
+                        OverlayPosterCard(
                             title = movie.tmdb?.title ?: movie.displayTitle,
                             year = movie.tmdb?.year,
+                            rating = movie.tmdb?.voteAverage,
                             posterUrl = poster,
                             progressFraction = movie.progress?.progressFraction ?: 0f,
                             modifier = Modifier.weight(1f),
                             onClick = { onOpenMovieDetail(movie) },
-                            onMenuClick = { onOpenMovieDetail(movie) }
+                            onActionClick = { onOpenMovieDetail(movie) }
                         )
                     }
                     repeat(GRID_COLUMNS - row.size) {
