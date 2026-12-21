@@ -51,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import java.util.Locale
 
 private val OttBg = Color(0xFF07090D)
 private val OttSurface = Color(0xFF11151E)
@@ -68,20 +69,26 @@ fun UltraLibraryScreen(
     var query by remember { mutableStateOf("") }
 
     val filteredMovies = remember(state.movies, query) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) state.movies
-        else state.movies.filter {
-            it.displayTitle.lowercase().contains(q) ||
-                (it.tmdb?.title?.lowercase()?.contains(q) == true)
+        val q = query.trim().lowercase(Locale.ROOT)
+        if (q.isEmpty()) {
+            state.movies
+        } else {
+            state.movies.filter { movie ->
+                movie.displayTitle.lowercase(Locale.ROOT).contains(q) ||
+                    movie.tmdb?.title?.lowercase(Locale.ROOT)?.contains(q) == true
+            }
         }
     }
 
     val filteredSeries = remember(state.series, query) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) state.series
-        else state.series.filter {
-            it.title.lowercase().contains(q) ||
-                (it.tmdb?.title?.lowercase()?.contains(q) == true)
+        val q = query.trim().lowercase(Locale.ROOT)
+        if (q.isEmpty()) {
+            state.series
+        } else {
+            state.series.filter { group ->
+                group.title.lowercase(Locale.ROOT).contains(q) ||
+                    group.tmdb?.title?.lowercase(Locale.ROOT)?.contains(q) == true
+            }
         }
     }
 
@@ -155,11 +162,14 @@ fun UltraLibraryScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(filteredMovies, key = { it.id }) { movie ->
+                        items(filteredMovies) { movie ->
                             OttPosterCard(
                                 title = movie.tmdb?.title ?: movie.displayTitle,
                                 subtitle = movie.tmdb?.year?.toString() ?: formatBytes(movie.sizeBytes),
-                                imageUrl = tmdbImageUrl(movie.tmdb?.posterPath ?: movie.tmdb?.backdropPath, "w342"),
+                                imageUrl = tmdbImageUrl(
+                                    path = movie.tmdb?.posterPath ?: movie.tmdb?.backdropPath,
+                                    size = "w342"
+                                ),
                                 onClick = { onOpenDetails(movie) }
                             )
                         }
@@ -178,11 +188,14 @@ fun UltraLibraryScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(filteredSeries, key = { it.id }) { group ->
+                        items(filteredSeries) { group ->
                             OttPosterCard(
                                 title = group.tmdb?.title ?: group.title,
                                 subtitle = "${group.episodes.size} ep",
-                                imageUrl = tmdbImageUrl(group.tmdb?.posterPath ?: group.tmdb?.backdropPath, "w342"),
+                                imageUrl = tmdbImageUrl(
+                                    path = group.tmdb?.posterPath ?: group.tmdb?.backdropPath,
+                                    size = "w342"
+                                ),
                                 onClick = { onOpenSeries(group) }
                             )
                         }
@@ -232,7 +245,13 @@ private fun OttTopBar(
             onValueChange = onQueryChange,
             singleLine = true,
             placeholder = { Text("Search movies or series", color = OttTextMuted) },
-            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = OttTextMuted) },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = null,
+                    tint = OttTextMuted
+                )
+            },
             shape = RoundedCornerShape(14.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedContainerColor = OttSurface,
@@ -255,7 +274,10 @@ private fun OttHeroCard(
     modifier: Modifier = Modifier
 ) {
     val tmdb = item.tmdb
-    val backdropUrl = tmdbImageUrl(tmdb?.backdropPath ?: tmdb?.posterPath, "w780")
+    val backdropUrl = tmdbImageUrl(
+        path = tmdb?.backdropPath ?: tmdb?.posterPath,
+        size = "w780"
+    )
 
     Box(
         modifier = modifier
@@ -341,7 +363,11 @@ private fun OttHeroCard(
                         .clip(CircleShape)
                         .background(Color(0x881F2937))
                 ) {
-                    Icon(Icons.Outlined.Info, contentDescription = "Details", tint = Color.White)
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = "Details",
+                        tint = Color.White
+                    )
                 }
             }
         }
@@ -425,6 +451,9 @@ private fun tmdbImageUrl(path: String?, size: String): String? {
 private fun formatBytes(bytes: Long): String {
     if (bytes <= 0L) return ""
     val gb = bytes / (1024.0 * 1024.0 * 1024.0)
-    return if (gb >= 1.0) String.format("%.2f GB", gb)
-    else String.format("%.0f MB", bytes / (1024.0 * 1024.0))
+    return if (gb >= 1.0) {
+        String.format(Locale.US, "%.2f GB", gb)
+    } else {
+        String.format(Locale.US, "%.0f MB", bytes / (1024.0 * 1024.0))
+    }
 }
