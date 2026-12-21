@@ -11,6 +11,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,7 +34,8 @@ class UltraLibraryActivity : ComponentActivity() {
             var isLoading by remember { mutableStateOf(true) }
             var errorMessage by remember { mutableStateOf<String?>(null) }
             var selectedSeries by remember { mutableStateOf<SeriesGroup?>(null) }
-            var selectedTab by remember { mutableIntStateOf(0) }
+            var tabResetKey by remember { mutableIntStateOf(0) }
+            var inSubTab by remember { mutableStateOf(false) }
 
             suspend fun runScan() {
                 isLoading = true
@@ -61,14 +63,14 @@ class UltraLibraryActivity : ComponentActivity() {
                 runScan()
             }
 
-            BackHandler(enabled = selectedSeries != null || selectedTab != 0) {
-                when {
-                    selectedSeries != null -> {
-                        selectedSeries = null
-                        selectedTab = 1
-                    }
-                    selectedTab == 2 -> selectedTab = 0
-                    selectedTab == 1 -> selectedTab = 0
+            // Detail -> Series/Library reset -> Home reset -> Exit app
+            BackHandler(enabled = selectedSeries != null || inSubTab) {
+                if (selectedSeries != null) {
+                    selectedSeries = null
+                    inSubTab = true
+                } else if (inSubTab) {
+                    inSubTab = false
+                    tabResetKey += 1
                 }
             }
 
@@ -77,12 +79,11 @@ class UltraLibraryActivity : ComponentActivity() {
                 isLoading = isLoading,
                 errorMessage = errorMessage,
                 selectedSeries = selectedSeries,
-                selectedTab = selectedTab,
-                onSelectTab = { tab -> selectedTab = tab },
+                tabResetKey = tabResetKey,
                 onSelectSeries = { group -> selectedSeries = group },
                 onClearSeries = {
                     selectedSeries = null
-                    selectedTab = 1
+                    inSubTab = true
                 },
                 onRescan = {
                     scope.launch {
@@ -136,8 +137,7 @@ fun UltraLibraryHost(
     isLoading: Boolean,
     errorMessage: String?,
     selectedSeries: SeriesGroup?,
-    selectedTab: Int,
-    onSelectTab: (Int) -> Unit,
+    tabResetKey: Int,
     onSelectSeries: (SeriesGroup) -> Unit,
     onClearSeries: () -> Unit,
     onRescan: () -> Unit,
@@ -155,15 +155,15 @@ fun UltraLibraryHost(
             isLoading = isLoading,
             errorMessage = errorMessage
         )
-        UltraLibraryScreen(
-            state = effectiveState,
-            selectedTab = selectedTab,
-            onSelectTab = onSelectTab,
-            onPlayMedia = onPlayMedia,
-            onOpenSeries = onSelectSeries,
-            onRescan = onRescan,
-            onOpenSettings = onOpenSettings,
-            defaultGridColumns = 3
-        )
+        key(tabResetKey) {
+            UltraLibraryScreen(
+                state = effectiveState,
+                onPlayMedia = onPlayMedia,
+                onOpenSeries = onSelectSeries,
+                onRescan = onRescan,
+                onOpenSettings = onOpenSettings,
+                defaultGridColumns = 3
+            )
+        }
     }
 }
