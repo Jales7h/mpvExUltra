@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.MediaStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.util.Locale
 
 object UltraLibraryScanner {
@@ -24,7 +25,13 @@ object UltraLibraryScanner {
     )
     private val yearRegex = Regex("""\b(19\d{2}|20\d{2})\b""")
     private val cameraClipRegex = Regex(
-        pattern = """(?i)^(vid[_-]?\d{8}[_-]?\d{4,6}|img[_-]?\d{8}|pxl[_-]?\d{8}|screen[_-]?recording|record[_-]?\d{6}|whatsapp\s*video).*"""
+        pattern = """(?i)^(vid[_-]?\d{8}[_-]?\d{4,6}|video[._ -]?\d{8}[._ -]?\d{4,6}|img[_-]?\d{8}|pxl[_-]?\d{8}|screen[_ -]?recording|record[_ -]?\d{6}|whatsapp[._ -]?video).*"""
+    )
+    private val excludedFolderRegex = Regex(
+        pattern = """(?i)(^|/)(dcim|camera|screenshots?|screen[._ -]?recordings?|movies?/recordings?|reddit|v\.redd\.it|reddit_videos|whatsapp/media/whatsapp video)(/|$)"""
+    )
+    private val randomHashNameRegex = Regex(
+        pattern = """(?i)^(?=[a-z0-9]{12,}$)(?=.*[a-z])(?=.*\d)[a-z0-9]+$"""
     )
     private val genericFolders = setOf(
         "download", "downloads", "movies", "video", "videos", "dcim", "telegram", "0", "emulated", "storage"
@@ -79,7 +86,7 @@ object UltraLibraryScanner {
         context: Context,
         enrichWithTmdb: Boolean = true,
         maxTmdbLookups: Int = 50,
-        hideNonMediaClips: Boolean = false
+        hideNonMediaClips: Boolean = true
     ): UltraLibraryState = withContext(Dispatchers.IO) {
         try {
             val prefsStore = UltraPrefsStore(context)
@@ -87,7 +94,7 @@ object UltraLibraryScanner {
             val progressMap = prefsStore.getAllProgress()
             val cachedTmdb = loadTmdbCache(context)
 
-            val rawItems = queryMediaStore(context)
+            val rawItems = queryMediaStore(context, hideNonMediaClips)
             if (rawItems.isEmpty()) {
                 return@withContext UltraLibraryState(
                     isLoading = false,
@@ -117,7 +124,8 @@ object UltraLibraryScanner {
 
             val movies = enrichedItems
                 .filter { item ->
-                    item.kind == MediaKind.MOVIE && (!hideNonMediaClips || !isNonMediaClip(item))
+                    item.kind == MediaKind.MOVIE &&
+                        (!hideNonMediaClips || !isNonMediaClip(item))
                 }
                 .sortedBy { (it.tmdb?.title ?: it.displayTitle).lowercase(Locale.ROOT) }
 
@@ -164,14 +172,26 @@ object UltraLibraryScanner {
         return null
     }
 
-    private fun isNonMediaClip(item: MediaItem): Boolean {
-        if (item.kind == MediaKind.OTHER) return true
-        val name = item.fileName.trim()
-        if (cameraClipRegex.matches(name)) return true
-        return item.durationMs in 1L until 180_000L && item.tmdb == null
+    private fun isExcludedPath(relativePath: String): Boolean {
+        val normalized = relativePath.trim().lowercase(Locale.ROOT)
+        return normalized.isNotBlank() && excludedFolderRegex.containsMatchIn(normalized)
     }
 
-    private fun queryMediaStore(context: Context): List<MediaItem> {
+    private fun isCameraOrJunkName(fileName: String): Boolean {
+        val trimmed = fileName.trim()
+        if (cameraClipRegex.matches(trimmed)) return true
+        val stem = trimmed.substringBeforeLast('.', trimmed)
+        return randomHashNameRegex.matches(stem)
+    }
+
+    private fun isNonMediaClip(item: MediaItem): Boolean {
+        if (item.kind == MediaKind.OTHER) return true
+        if (isCameraOrJunkName(item.fileName)) return true
+        val stem = item.fileName.substringBeforeLast('.', item.fileName).trim()
+        return item.durationMs in 1L until 180_000L && item.tmdb == null && !yearRegex.containsMatchIn(stem)
+    }
+
+    private fun queryMediaStore(context: Context, hideNonMediaClips: Boolean): List<MediaItem> {
         val collection: Uri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         val projection = arrayOf(
             MediaStore.Video.Media._ID,
@@ -197,6 +217,10 @@ object UltraLibraryScanner {
                 val durationMs = cursor.getLong(durationCol).coerceAtLeast(0L)
                 val relativePath = cursor.getString(pathCol).orEmpty()
 
+                if (hideNonMediaClips && (isExcludedPath(relativePath) || isCameraOrJunkName(fileName))) {
+                    continue
+                }
+
                 val contentUri = ContentUris.withAppendedId(collection, id)
                 val folderName = extractMeaningfulFolder(relativePath)
 
@@ -217,7 +241,7 @@ object UltraLibraryScanner {
                     (folderName != null && seriesFolderRegex.containsMatchIn(folderName))
 
                 val kind = when {
-                    cameraClipRegex.matches(fileName.trim()) -> MediaKind.OTHER
+                    isCameraOrJunkName(fileName) -> MediaKind.OTHER
                     isSeries -> MediaKind.SERIES_EPISODE
                     else -> MediaKind.MOVIE
                 }
@@ -309,7 +333,7 @@ object UltraLibraryScanner {
         val prefs = context.getSharedPreferences("mpvex_ultra_tmdb_cache", Context.MODE_PRIVATE)
         val raw = prefs.getString("cache_json", null) ?: return LinkedHashMap()
         return runCatching {
-            val root = org.json.JSONObject(raw)
+            val root = JSONObject(raw)
             val map = LinkedHashMap<String, TmdbMeta>()
             val keys = root.keys()
             while (keys.hasNext()) {
@@ -334,16 +358,16 @@ object UltraLibraryScanner {
     }
 
     private fun saveTmdbCache(context: Context, map: Map<String, TmdbMeta>) {
-        val root = org.json.JSONObject()
+        val root = JSONObject()
         for ((k, meta) in map) {
-            val obj = org.json.JSONObject().apply {
+            val obj = JSONObject().apply {
                 put("id", meta.id)
                 put("title", meta.title)
-                put("posterPath", meta.posterPath ?: org.json.JSONObject.NULL)
-                put("backdropPath", meta.backdropPath ?: org.json.JSONObject.NULL)
-                put("overview", meta.overview ?: org.json.JSONObject.NULL)
-                if (meta.voteAverage != null) put("voteAverage", meta.voteAverage) else put("voteAverage", org.json.JSONObject.NULL)
-                put("year", meta.year ?: org.json.JSONObject.NULL)
+                put("posterPath", meta.posterPath ?: JSONObject.NULL)
+                put("backdropPath", meta.backdropPath ?: JSONObject.NULL)
+                put("overview", meta.overview ?: JSONObject.NULL)
+                if (meta.voteAverage != null) put("voteAverage", meta.voteAverage) else put("voteAverage", JSONObject.NULL)
+                put("year", meta.year ?: JSONObject.NULL)
             }
             root.put(k, obj)
         }
