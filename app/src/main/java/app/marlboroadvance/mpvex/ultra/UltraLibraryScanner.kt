@@ -20,7 +20,7 @@ object UltraLibraryScanner {
         pattern = """(?i)\b(season|s\d{1,2}|episodes?|anime|series)\b"""
     )
     private val noiseRegex = Regex(
-        pattern = """(?i)\b(2160p|1080p|720p|480p|web-?dl|webrip|bluray|brrip|hdrip|hdcam|camrip|x264|x265|hevc|av1|aac|ddp5?\.?1|10bit|8bit|dual.?audio|hindi|eng|sub|esub|yts|rarbg|desiremovies|vegamovies|hdhub4u|mkvcinemas|psa|pahe|my|part|vol|volume)\b"""
+        pattern = """(?i)\b(2160p|1080p|720p|480p|web-?dl|webrip|webhdrip|bluray|brrip|hdrip|hdcam|camrip|x264|x265|hevc|av1|aac|ddp5?\.?1|10bit|8bit|dual.?audio|hindi|eng|sub|esub|yts|rarbg|desiremovies|vegamovies|hdhub4u|mkvcinemas|psa|pahe|my|part|vol|volume|org)\b"""
     )
     private val yearRegex = Regex("""\b(19\d{2}|20\d{2})\b""")
     private val cameraClipRegex = Regex(
@@ -55,10 +55,6 @@ object UltraLibraryScanner {
             }
     }
 
-    /**
-     * Cuts trailing site/part noise and keeps the title up to the first 4-digit year
-     * (when present), so queries like "Backrooms 2026 desiremovies my" become "Backrooms 2026".
-     */
     fun buildSearchQuery(rawTitleOrFileName: String): String {
         val base = cleanTitle(rawTitleOrFileName)
         if (base.isBlank()) return ""
@@ -82,13 +78,14 @@ object UltraLibraryScanner {
     suspend fun scanLibrary(
         context: Context,
         enrichWithTmdb: Boolean = true,
-        maxTmdbLookups: Int = 35,
-        hideNonMediaClips: Boolean = true
+        maxTmdbLookups: Int = 50,
+        hideNonMediaClips: Boolean = false
     ): UltraLibraryState = withContext(Dispatchers.IO) {
         try {
             val prefsStore = UltraPrefsStore(context)
             val overrides = prefsStore.getAllManualOverrides()
             val progressMap = prefsStore.getAllProgress()
+            val cachedTmdb = loadTmdbCache(context)
 
             val rawItems = queryMediaStore(context)
             if (rawItems.isEmpty()) {
@@ -104,14 +101,16 @@ object UltraLibraryScanner {
             val withLocalState = rawItems.map { item ->
                 val progress = progressMap[item.uriString]
                 val overrideMeta = findOverride(item, overrides)
+                val cacheKey = buildCacheKey(item)
+                val fallbackMeta = overrideMeta ?: cachedTmdb[cacheKey]
                 item.copy(
                     progress = progress,
-                    tmdb = overrideMeta ?: item.tmdb
+                    tmdb = fallbackMeta
                 )
             }
 
             val enrichedItems = if (enrichWithTmdb) {
-                enrichMetadata(withLocalState, maxTmdbLookups)
+                enrichMetadata(context, withLocalState, cachedTmdb, maxTmdbLookups)
             } else {
                 withLocalState
             }
@@ -144,6 +143,16 @@ object UltraLibraryScanner {
                 errorMessage = e.message ?: "Failed to scan local library"
             )
         }
+    }
+
+    private fun buildCacheKey(item: MediaItem): String {
+        val query = if (item.kind == MediaKind.SERIES_EPISODE && !item.seriesKey.isNullOrBlank()) {
+            buildSearchQuery(item.seriesKey.replace('_', ' '))
+        } else {
+            buildSearchQuery(item.displayTitle)
+        }
+        val prefix = if (item.kind == MediaKind.SERIES_EPISODE) "tv" else "movie"
+        return "$prefix:${query.lowercase(Locale.ROOT)}"
     }
 
     private fun findOverride(item: MediaItem, overrides: Map<String, TmdbMeta>): TmdbMeta? {
@@ -245,40 +254,103 @@ object UltraLibraryScanner {
     }
 
     private suspend fun enrichMetadata(
+        context: Context,
         items: List<MediaItem>,
+        cachedTmdb: LinkedHashMap<String, TmdbMeta>,
         maxLookups: Int
     ): List<MediaItem> {
-        val cache = HashMap<String, TmdbMeta?>()
         var lookups = 0
+        var cacheDirty = false
 
-        return items.map { item ->
+        val result = items.map { item ->
             if (item.kind == MediaKind.OTHER) return@map item
             if (item.tmdb?.isManualOverride == true) return@map item
 
-            val query = if (item.kind == MediaKind.SERIES_EPISODE && item.seriesKey != null) {
+            val query = if (item.kind == MediaKind.SERIES_EPISODE && !item.seriesKey.isNullOrBlank()) {
                 buildSearchQuery(item.seriesKey.replace('_', ' '))
             } else {
                 buildSearchQuery(item.displayTitle)
             }
-
             if (query.isBlank()) return@map item
 
             val cacheKey = "${if (item.kind == MediaKind.SERIES_EPISODE) "tv" else "movie"}:${query.lowercase(Locale.ROOT)}"
+            val existing = cachedTmdb[cacheKey]
+            if (existing != null) {
+                return@map item.copy(tmdb = existing)
+            }
+            if (lookups >= maxLookups) return@map item
 
-            val meta = when {
-                cache.containsKey(cacheKey) -> cache[cacheKey]
-                lookups >= maxLookups -> item.tmdb
-                else -> {
-                    lookups++
-                    val fetched = TmdbClient.searchMeta(query = query, kind = item.kind)
-                    val resolved = fetched ?: item.tmdb
-                    cache[cacheKey] = resolved
-                    resolved
+            lookups++
+            var fetched = TmdbClient.searchMeta(query = query, kind = item.kind)
+            if (fetched == null || (fetched.posterPath.isNullOrBlank() && fetched.backdropPath.isNullOrBlank())) {
+                val noYearQuery = query.replace(yearRegex, " ").replace(Regex("""\s+"""), " ").trim()
+                if (noYearQuery.isNotBlank() && noYearQuery != query) {
+                    val fallback = TmdbClient.searchMeta(query = noYearQuery, kind = item.kind)
+                    if (fallback != null) fetched = fallback
                 }
             }
 
-            if (meta != null) item.copy(tmdb = meta) else item
+            if (fetched != null) {
+                cachedTmdb[cacheKey] = fetched.copy(isManualOverride = false)
+                cacheDirty = true
+                item.copy(tmdb = fetched.copy(isManualOverride = false))
+            } else {
+                item
+            }
         }
+
+        if (cacheDirty) {
+            saveTmdbCache(context, cachedTmdb)
+        }
+        return result
+    }
+
+    private fun loadTmdbCache(context: Context): LinkedHashMap<String, TmdbMeta> {
+        val prefs = context.getSharedPreferences("mpvex_ultra_tmdb_cache", Context.MODE_PRIVATE)
+        val raw = prefs.getString("cache_json", null) ?: return LinkedHashMap()
+        return runCatching {
+            val root = org.json.JSONObject(raw)
+            val map = LinkedHashMap<String, TmdbMeta>()
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val obj = root.optJSONObject(k) ?: continue
+                val id = obj.optInt("id", -1)
+                if (id == -1) continue
+                val ratingRaw = if (obj.isNull("voteAverage")) Double.NaN else obj.optDouble("voteAverage", Double.NaN)
+                map[k] = TmdbMeta(
+                    id = id,
+                    title = obj.optString("title", ""),
+                    posterPath = obj.optString("posterPath").takeIf { it.isNotBlank() && it != "null" },
+                    backdropPath = obj.optString("backdropPath").takeIf { it.isNotBlank() && it != "null" },
+                    overview = obj.optString("overview").takeIf { it.isNotBlank() && it != "null" },
+                    voteAverage = ratingRaw.takeIf { !it.isNaN() && it > 0.0 },
+                    year = obj.optString("year").takeIf { it.isNotBlank() && it != "null" },
+                    isManualOverride = false
+                )
+            }
+            map
+        }.getOrElse { LinkedHashMap() }
+    }
+
+    private fun saveTmdbCache(context: Context, map: Map<String, TmdbMeta>) {
+        val root = org.json.JSONObject()
+        for ((k, meta) in map) {
+            val obj = org.json.JSONObject().apply {
+                put("id", meta.id)
+                put("title", meta.title)
+                put("posterPath", meta.posterPath ?: org.json.JSONObject.NULL)
+                put("backdropPath", meta.backdropPath ?: org.json.JSONObject.NULL)
+                put("overview", meta.overview ?: org.json.JSONObject.NULL)
+                if (meta.voteAverage != null) put("voteAverage", meta.voteAverage) else put("voteAverage", org.json.JSONObject.NULL)
+                put("year", meta.year ?: org.json.JSONObject.NULL)
+            }
+            root.put(k, obj)
+        }
+        context.getSharedPreferences("mpvex_ultra_tmdb_cache", Context.MODE_PRIVATE)
+            .edit()
+            .putString("cache_json", root.toString())
+            .apply()
     }
 
     private fun buildSeriesGroups(
