@@ -1,6 +1,7 @@
 package app.marlboroadvance.mpvex.ultra
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,19 +18,28 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -39,6 +49,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,6 +67,39 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import java.util.Locale
 
+private sealed interface FeaturedEntry {
+    val title: String
+    val overview: String?
+    val backdropUrl: String?
+    val posterUrl: String?
+
+    data class MovieEntry(val item: MediaItem) : FeaturedEntry {
+        override val title = item.tmdb?.title ?: item.displayTitle
+        override val overview = item.tmdb?.overview
+        override val backdropUrl = resolveArtworkUrl(
+            item.tmdb?.backdropPath ?: item.tmdb?.posterPath,
+            tmdbSize = "w780"
+        )
+        override val posterUrl = resolveArtworkUrl(
+            item.tmdb?.posterPath ?: item.tmdb?.backdropPath,
+            tmdbSize = "w342"
+        )
+    }
+
+    data class SeriesEntry(val group: SeriesGroup) : FeaturedEntry {
+        override val title = group.tmdb?.title ?: group.title
+        override val overview = group.tmdb?.overview
+        override val backdropUrl = resolveArtworkUrl(
+            group.tmdb?.backdropPath ?: group.tmdb?.posterPath,
+            tmdbSize = "w780"
+        )
+        override val posterUrl = resolveArtworkUrl(
+            group.tmdb?.posterPath ?: group.tmdb?.backdropPath,
+            tmdbSize = "w342"
+        )
+    }
+}
+
 @Composable
 fun UltraLibraryScreen(
     state: UltraLibraryState,
@@ -68,366 +112,794 @@ fun UltraLibraryScreen(
     modifier: Modifier = Modifier,
     defaultGridColumns: Int = 3
 ) {
-    var searchQuery by remember { mutableStateOf("") }
-    var gridColumns by remember(defaultGridColumns) {
-        mutableStateOf(defaultGridColumns.coerceIn(2, 4))
-    }
-
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val contentBottomPadding = navBottom + 116.dp
+
+    var gridColumns by remember(defaultGridColumns) {
+        mutableIntStateOf(defaultGridColumns.coerceIn(2, 4))
+    }
+    var searchQuery by remember { mutableStateOf("") }
+    var quickAddedKeys by remember { mutableStateOf(setOf<String>()) }
+    var featuredDetailItem by remember { mutableStateOf<MediaItem?>(null) }
+    var featuredDetailSeries by remember { mutableStateOf<SeriesGroup?>(null) }
+
+    if (featuredDetailItem != null) {
+        UltraMediaDetailScreen(
+            item = featuredDetailItem!!,
+            onBack = { featuredDetailItem = null },
+            onPlay = onPlayMedia
+        )
+        return
+    }
+
+    if (featuredDetailSeries != null) {
+        UltraSeriesDetailScreen(
+            group = featuredDetailSeries!!,
+            onBack = { featuredDetailSeries = null },
+            onPlayEpisode = onPlayMedia
+        )
+        return
+    }
+
+    val featuredEntries = remember(state.movies, state.series) {
+        buildList<FeaturedEntry> {
+            state.movies.take(3).forEach { add(FeaturedEntry.MovieEntry(it)) }
+            state.series.take(3).forEach { add(FeaturedEntry.SeriesEntry(it)) }
+        }
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF0A0B0E))
+            .background(Color.Black)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(top = statusTop + 8.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Library",
-                    color = Color.White,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(
-                        onClick = { gridColumns = if (gridColumns == 3) 2 else 3 },
-                        shape = RoundedCornerShape(999.dp),
-                        color = Color(0xFF1A1D24)
-                    ) {
-                        Text(
-                            text = "$gridColumns cols",
-                            color = Color(0xFFE2E8F0),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
-                    }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "Settings",
-                            tint = Color.White
-                        )
+        when {
+            state.isLoading -> {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Color(0xFF22D3EE))
+                }
+            }
+
+            state.errorMessage != null -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = state.errorMessage,
+                        color = Color(0xFFF87171),
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Button(onClick = onRescan) {
+                        Text("Grant / Retry")
                     }
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    0 to "Movies (${state.movies.size})",
-                    1 to "Series (${state.series.size})",
-                    2 to "Search"
-                ).forEach { (index, label) ->
-                    val active = selectedTab == index
-                    Surface(
-                        onClick = { onSelectTab(index) },
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (active) Color(0xFF22D3EE) else Color(0xFF161920)
-                    ) {
-                        Text(
-                            text = label,
-                            color = if (active) Color(0xFF061014) else Color(0xFFCBD5E1),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                        )
-                    }
+            selectedTab == 2 -> {
+                val needle = searchQuery.trim().lowercase(Locale.ROOT)
+                val filteredMovies = if (needle.isEmpty()) state.movies else state.movies.filter {
+                    (it.tmdb?.title ?: it.displayTitle).lowercase(Locale.ROOT).contains(needle)
                 }
-            }
-
-            when {
-                state.isLoading -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(color = Color(0xFF22D3EE))
-                    }
+                val filteredSeries = if (needle.isEmpty()) state.series else state.series.filter {
+                    (it.tmdb?.title ?: it.title).lowercase(Locale.ROOT).contains(needle)
                 }
 
-                state.errorMessage != null -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Text(
-                            text = state.errorMessage,
-                            color = Color(0xFFF87171),
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Button(onClick = onRescan) {
-                            Text("Grant / Retry")
-                        }
-                    }
-                }
-
-                selectedTab == 0 -> {
-                    UltraMovieGrid(
-                        movies = state.movies,
-                        columns = gridColumns,
-                        bottomPadding = navBottom + 116.dp,
-                        onMovieClick = onPlayMedia
-                    )
-                }
-
-                selectedTab == 1 -> {
-                    UltraSeriesGrid(
-                        series = state.series,
-                        columns = gridColumns,
-                        bottomPadding = navBottom + 116.dp,
-                        onSeriesClick = onOpenSeries
-                    )
-                }
-
-                else -> {
-                    val needle = searchQuery.trim().lowercase(Locale.ROOT)
-                    val matchedMovies = if (needle.isEmpty()) {
-                        state.movies
-                    } else {
-                        state.movies.filter {
-                            (it.tmdb?.title ?: it.displayTitle).lowercase(Locale.ROOT).contains(needle)
-                        }
-                    }
-                    Column(modifier = Modifier.fillMaxSize()) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        top = statusTop + 12.dp,
+                        bottom = contentBottomPadding,
+                        start = 14.dp,
+                        end = 14.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item {
                         OutlinedTextField(
                             value = searchQuery,
                             onValueChange = { searchQuery = it },
                             singleLine = true,
-                            placeholder = { Text("Search movies...") },
-                            leadingIcon = {
-                                Icon(Icons.Default.Search, contentDescription = null)
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                            placeholder = { Text("Search movies & shows...") },
+                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                            modifier = Modifier.fillMaxWidth()
                         )
-                        UltraMovieGrid(
-                            movies = matchedMovies,
-                            columns = gridColumns,
-                            bottomPadding = navBottom + 116.dp,
-                            onMovieClick = onPlayMedia
+                    }
+                    if (filteredSeries.isNotEmpty()) {
+                        item { SectionHeader("Shows", filteredSeries.size) }
+                        items(filteredSeries.chunked(gridColumns)) { rowItems ->
+                            SeriesGridRow(
+                                items = rowItems,
+                                columns = gridColumns,
+                                addedKeys = quickAddedKeys,
+                                onToggleAdd = { key ->
+                                    quickAddedKeys = if (key in quickAddedKeys) quickAddedKeys - key else quickAddedKeys + key
+                                },
+                                onOpenSeries = onOpenSeries
+                            )
+                        }
+                    }
+                    if (filteredMovies.isNotEmpty()) {
+                        item { SectionHeader("Movies", filteredMovies.size) }
+                        items(filteredMovies.chunked(gridColumns)) { rowItems ->
+                            MovieGridRow(
+                                items = rowItems,
+                                columns = gridColumns,
+                                addedKeys = quickAddedKeys,
+                                onToggleAdd = { key ->
+                                    quickAddedKeys = if (key in quickAddedKeys) quickAddedKeys - key else quickAddedKeys + key
+                                },
+                                onOpenMovie = { featuredDetailItem = it }
+                            )
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = contentBottomPadding)
+                ) {
+                    if (featuredEntries.isNotEmpty()) {
+                        item {
+                            FeaturedHeroSection(
+                                entries = featuredEntries,
+                                statusTop = statusTop,
+                                onRescan = onRescan,
+                                onPlay = { entry ->
+                                    when (entry) {
+                                        is FeaturedEntry.MovieEntry -> onPlayMedia(entry.item)
+                                        is FeaturedEntry.SeriesEntry -> entry.group.episodes.firstOrNull()?.let(onPlayMedia)
+                                    }
+                                },
+                                onInfo = { entry ->
+                                    when (entry) {
+                                        is FeaturedEntry.MovieEntry -> featuredDetailItem = entry.item
+                                        is FeaturedEntry.SeriesEntry -> featuredDetailSeries = entry.group
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    if (state.series.isNotEmpty()) {
+                        item {
+                            Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                SectionHeader("Shows", state.series.size)
+                            }
+                        }
+                        items(state.series.chunked(gridColumns)) { rowItems ->
+                            Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)) {
+                                SeriesGridRow(
+                                    items = rowItems,
+                                    columns = gridColumns,
+                                    addedKeys = quickAddedKeys,
+                                    onToggleAdd = { key ->
+                                        quickAddedKeys = if (key in quickAddedKeys) quickAddedKeys - key else quickAddedKeys + key
+                                    },
+                                    onOpenSeries = onOpenSeries
+                                )
+                            }
+                        }
+                    }
+
+                    if (state.movies.isNotEmpty()) {
+                        item {
+                            Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                SectionHeader("Movies", state.movies.size)
+                            }
+                        }
+                        items(state.movies.chunked(gridColumns)) { rowItems ->
+                            Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)) {
+                                MovieGridRow(
+                                    items = rowItems,
+                                    columns = gridColumns,
+                                    addedKeys = quickAddedKeys,
+                                    onToggleAdd = { key ->
+                                        quickAddedKeys = if (key in quickAddedKeys) quickAddedKeys - key else quickAddedKeys + key
+                                    },
+                                    onOpenMovie = { featuredDetailItem = it }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        FloatingBottomPill(
+            selectedTab = selectedTab,
+            onHomeClick = { onSelectTab(0) },
+            onSearchClick = { onSelectTab(2) },
+            onSettingsClick = onOpenSettings,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = navBottom + 12.dp)
+        )
+    }
+}
+
+@Composable
+private fun FeaturedHeroSection(
+    entries: List<FeaturedEntry>,
+    statusTop: Dp,
+    onRescan: () -> Unit,
+    onPlay: (FeaturedEntry) -> Unit,
+    onInfo: (FeaturedEntry) -> Unit
+) {
+    val pagerState = rememberPagerState(pageCount = { entries.size })
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(500.dp)
+    ) {
+        HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
+            val entry = entries[page]
+            Box(modifier = Modifier.fillMaxSize()) {
+                AsyncImage(
+                    model = entry.backdropUrl ?: entry.posterUrl,
+                    contentDescription = entry.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to Color(0x66000000),
+                                0.45f to Color(0x33000000),
+                                0.80f to Color(0xE6000000),
+                                1.0f to Color.Black
+                            )
                         )
+                )
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                ) {
+                    Text(
+                        text = "FEATURED IN LIBRARY",
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 11.sp,
+                        letterSpacing = 1.4.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = entry.title,
+                        color = Color.White,
+                        fontSize = 28.sp,
+                        lineHeight = 32.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    entry.overview?.takeIf { it.isNotBlank() }?.let { overview ->
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = overview,
+                            color = Color(0xFFD1D5DB),
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = { onPlay(entry) },
+                                shape = RoundedCornerShape(999.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color.White,
+                                    contentColor = Color.Black
+                                )
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Play", fontWeight = FontWeight.SemiBold)
+                            }
+                            Surface(
+                                onClick = { onInfo(entry) },
+                                shape = CircleShape,
+                                color = Color(0xB322262E),
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.Info, contentDescription = "Details", tint = Color.White)
+                                }
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            repeat(entries.size) { index ->
+                                val active = pagerState.currentPage == index
+                                Box(
+                                    modifier = Modifier
+                                        .height(6.dp)
+                                        .width(if (active) 20.dp else 6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (active) Color.White else Color(0x66FFFFFF))
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
 
         Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = Color(0xE6181B22),
+            onClick = onRescan,
+            shape = CircleShape,
+            color = Color(0x99111318),
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = navBottom + 14.dp)
+                .align(Alignment.TopEnd)
+                .padding(top = statusTop + 10.dp, end = 14.dp)
+                .size(42.dp)
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    onClick = { onSelectTab(0) },
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (selectedTab != 2) Color.White else Color.Transparent
-                ) {
-                    Text(
-                        text = "Home",
-                        color = if (selectedTab != 2) Color(0xFF0A0B0E) else Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                    )
-                }
-                IconButton(
-                    onClick = { onSelectTab(2) },
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Search,
-                        contentDescription = "Search",
-                        tint = Color.White
-                    )
-                }
-                IconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Settings,
-                        contentDescription = "Settings",
-                        tint = Color.White
-                    )
-                }
+            Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Refresh, contentDescription = "Rescan", tint = Color.White)
             }
         }
     }
 }
 
 @Composable
-fun UltraMovieGrid(
-    movies: List<MediaItem>,
-    onMovieClick: (MediaItem) -> Unit,
-    modifier: Modifier = Modifier,
-    columns: Int = 3,
-    bottomPadding: Dp = 116.dp
-) {
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(columns.coerceIn(2, 4)),
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = 12.dp,
-            end = 12.dp,
-            top = 8.dp,
-            bottom = bottomPadding
-        ),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+private fun SectionHeader(title: String, count: Int) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        items(movies, key = { it.uriString }) { item ->
+        Text(
+            text = title,
+            color = Color.White,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            text = count.toString(),
+            color = Color(0xFF9CA3AF),
+            fontSize = 14.sp
+        )
+    }
+}
+
+@Composable
+private fun MovieGridRow(
+    items: List<MediaItem>,
+    columns: Int,
+    addedKeys: Set<String>,
+    onToggleAdd: (String) -> Unit,
+    onOpenMovie: (MediaItem) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items.forEach { item ->
             val meta = item.tmdb
-            val poster = resolveArtworkUrl(meta?.posterPath ?: meta?.backdropPath, tmdbSize = "w342")
-            PosterGridCard(
+            val key = "m:${item.uriString}"
+            PosterCard(
                 title = meta?.title ?: item.displayTitle,
-                subtitle = meta?.year,
+                year = meta?.year,
                 rating = meta?.voteAverage,
-                artworkUrl = poster,
-                onClick = { onMovieClick(item) }
+                artworkUrl = resolveArtworkUrl(meta?.posterPath ?: meta?.backdropPath, tmdbSize = "w342"),
+                isAdded = key in addedKeys,
+                onToggleAdd = { onToggleAdd(key) },
+                onClick = { onOpenMovie(item) },
+                modifier = Modifier.weight(1f)
             )
+        }
+        repeat(columns - items.size) {
+            Spacer(modifier = Modifier.weight(1f))
         }
     }
 }
 
 @Composable
-fun UltraSeriesGrid(
-    series: List<SeriesGroup>,
-    onSeriesClick: (SeriesGroup) -> Unit,
-    modifier: Modifier = Modifier,
-    columns: Int = 3,
-    bottomPadding: Dp = 116.dp
+private fun SeriesGridRow(
+    items: List<SeriesGroup>,
+    columns: Int,
+    addedKeys: Set<String>,
+    onToggleAdd: (String) -> Unit,
+    onOpenSeries: (SeriesGroup) -> Unit
 ) {
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(columns.coerceIn(2, 4)),
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = 12.dp,
-            end = 12.dp,
-            top = 8.dp,
-            bottom = bottomPadding
-        ),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        items(series, key = { it.key }) { group ->
+        items.forEach { group ->
             val meta = group.tmdb
-            val poster = resolveArtworkUrl(meta?.posterPath ?: meta?.backdropPath, tmdbSize = "w342")
-            PosterGridCard(
+            val key = "s:${group.key}"
+            PosterCard(
                 title = meta?.title ?: group.title,
-                subtitle = meta?.year ?: "${group.episodes.size} ep",
+                year = meta?.year ?: "${group.episodes.size} ep",
                 rating = meta?.voteAverage,
-                artworkUrl = poster,
-                onClick = { onSeriesClick(group) }
+                artworkUrl = resolveArtworkUrl(meta?.posterPath ?: meta?.backdropPath, tmdbSize = "w342"),
+                isAdded = key in addedKeys,
+                onToggleAdd = { onToggleAdd(key) },
+                onClick = { onOpenSeries(group) },
+                modifier = Modifier.weight(1f)
             )
+        }
+        repeat(columns - items.size) {
+            Spacer(modifier = Modifier.weight(1f))
         }
     }
 }
 
 @Composable
-private fun PosterGridCard(
+private fun PosterCard(
     title: String,
-    subtitle: String?,
+    year: String?,
     rating: Double?,
     artworkUrl: String?,
-    onClick: () -> Unit
+    isAdded: Boolean,
+    onToggleAdd: () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.clickable(onClick = onClick)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = Color(0xFF151820),
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(0.68f)
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                AsyncImage(
+                    model = artworkUrl,
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Surface(
+                    onClick = onToggleAdd,
+                    shape = CircleShape,
+                    color = Color(0xA612151C),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .size(28.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isAdded) Icons.Default.Check else Icons.Default.Add,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                if (rating != null && rating > 0.0) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0xCC12151C),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                    ) {
+                        Text(
+                            text = "★ ${String.format(Locale.US, "%.1f", rating)}",
+                            color = Color(0xFFFFC857),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(5.dp))
+        Text(
+            text = title,
+            color = Color.White,
+            fontSize = 12.sp,
+            lineHeight = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (!year.isNullOrBlank()) {
+            Text(
+                text = year,
+                color = Color(0xFF9CA3AF),
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun FloatingBottomPill(
+    selectedTab: Int,
+    onHomeClick: () -> Unit,
+    onSearchClick: () -> Unit,
+    onSettingsClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
-        color = Color(0xFF151820),
-        modifier = Modifier
-            .fillMaxWidth()
-            .aspectRatio(0.68f)
+        shape = RoundedCornerShape(999.dp),
+        color = Color(0xF01C1F26),
+        tonalElevation = 8.dp,
+        modifier = modifier
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            AsyncImage(
-                model = artworkUrl,
-                contentDescription = title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                onClick = onHomeClick,
+                shape = RoundedCornerShape(999.dp),
+                color = if (selectedTab != 2) Color.White else Color.Transparent
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Home,
+                        contentDescription = "Home",
+                        tint = if (selectedTab != 2) Color.Black else Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Home",
+                        color = if (selectedTab != 2) Color.Black else Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+            IconButton(onClick = onSearchClick, modifier = Modifier.size(38.dp)) {
+                Icon(Icons.Default.Search, contentDescription = "Search", tint = Color.White)
+            }
+            IconButton(onClick = onSettingsClick, modifier = Modifier.size(38.dp)) {
+                Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color.White)
+            }
+        }
+    }
+}
 
+@Composable
+fun UltraMediaDetailScreen(
+    item: MediaItem,
+    onBack: () -> Unit,
+    onPlay: (MediaItem) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val meta = item.tmdb
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    var expanded by remember { mutableStateOf(false) }
+    var hiddenFlag by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Black),
+        contentPadding = PaddingValues(bottom = navBottom + 124.dp)
+    ) {
+        item {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(64.dp)
-                    .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color(0xE6090B0F))
-                        )
-                    )
-            )
-
-            if (rating != null && rating > 0.0) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = Color(0xCC10131A),
+                    .height(270.dp)
+            ) {
+                AsyncImage(
+                    model = resolveArtworkUrl(meta?.backdropPath ?: meta?.posterPath, tmdbSize = "w780"),
+                    contentDescription = item.displayTitle,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(5.dp)
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to Color(0x55000000),
+                                0.70f to Color(0xAA000000),
+                                1.0f to Color.Black
+                            )
+                        )
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = statusTop + 10.dp, start = 14.dp, end = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        onClick = onBack,
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0xB3191C22)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, tint = Color.White)
+                            Text("Back", color = Color.White, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    Surface(
+                        onClick = onBack,
+                        shape = CircleShape,
+                        color = Color(0xB3191C22),
+                        modifier = Modifier.size(42.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.MoreVert, contentDescription = null, tint = Color.White)
+                        }
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
                     Text(
-                        text = "★ ${String.format(Locale.US, "%.1f", rating)}",
-                        color = Color(0xFFFFC857),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        text = "FROM YOUR LIBRARY",
+                        color = Color(0xFF9CA3AF),
+                        fontSize = 11.sp,
+                        letterSpacing = 1.2.sp
+                    )
+                    Text(
+                        text = meta?.title ?: item.displayTitle,
+                        color = Color.White,
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = listOfNotNull(meta?.year, "Movie").joinToString(" • "),
+                        color = Color(0xFFCBD5E1),
+                        fontSize = 13.sp
                     )
                 }
             }
+        }
 
-            Column(
+        item {
+            Row(
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = title,
-                    color = Color.White,
-                    fontSize = 11.sp,
-                    lineHeight = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                AsyncImage(
+                    model = resolveArtworkUrl(meta?.posterPath ?: meta?.backdropPath, tmdbSize = "w342"),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .width(114.dp)
+                        .aspectRatio(0.68f)
+                        .clip(RoundedCornerShape(12.dp))
                 )
-                if (!subtitle.isNullOrBlank()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = subtitle,
-                        color = Color(0xFFCBD5E1),
-                        fontSize = 9.sp,
-                        maxLines = 1,
+                        text = meta?.title ?: item.displayTitle,
+                        color = Color.White,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = listOfNotNull(meta?.year, "Movie").joinToString(" • "),
+                        color = Color(0xFF9CA3AF),
+                        fontSize = 13.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val mins = (item.durationMs / 60_000L).takeIf { it > 0L }
+                        if (mins != null) {
+                            MetaChip("${mins}m")
+                        }
+                        if (meta?.voteAverage != null && meta.voteAverage > 0.0) {
+                            MetaChip("★ ${String.format(Locale.US, "%.1f", meta.voteAverage)}")
+                        }
+                    }
+                }
+            }
+        }
+
+        meta?.overview?.takeIf { it.isNotBlank() }?.let { overview ->
+            item {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    Text(
+                        text = overview,
+                        color = Color(0xFFE5E7EB),
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        maxLines = if (expanded) Int.MAX_VALUE else 4,
                         overflow = TextOverflow.Ellipsis
                     )
+                    Text(
+                        text = if (expanded) "Show less" else "Read more",
+                        color = Color(0xFF22D3EE),
+                        fontSize = 13.sp,
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .clickable { expanded = !expanded }
+                    )
                 }
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = { onPlay(item) },
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF22D3EE),
+                        contentColor = Color.Black
+                    )
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Play", fontWeight = FontWeight.SemiBold)
+                }
+                Surface(
+                    onClick = { hiddenFlag = !hiddenFlag },
+                    shape = CircleShape,
+                    color = Color(0xFF1F232C),
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.VisibilityOff,
+                            contentDescription = null,
+                            tint = if (hiddenFlag) Color(0xFF22D3EE) else Color.White
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Text("Ready to play", color = Color(0xFF9CA3AF), fontSize = 13.sp)
+                Spacer(modifier = Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MetaChip("Movie")
+                    MetaChip(item.fileName.substringAfterLast('.').uppercase(Locale.ROOT))
+                }
+                Spacer(modifier = Modifier.height(22.dp))
+                Text("Production", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(item.fileName, color = Color(0xFF9CA3AF), fontSize = 13.sp)
             }
         }
     }
@@ -443,84 +915,84 @@ fun UltraSeriesDetailScreen(
     val meta = group.tmdb
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    var expandedOverview by remember { mutableStateOf(false) }
+    var hiddenFlag by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF0A0B0E)),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = statusTop + 10.dp,
-            bottom = navBottom + 112.dp
-        ),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .background(Color.Black),
+        contentPadding = PaddingValues(bottom = navBottom + 128.dp)
     ) {
         item {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = statusTop + 10.dp, start = 16.dp, end = 16.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Top
             ) {
-                Surface(
-                    onClick = onBack,
-                    shape = CircleShape,
-                    color = Color(0xFF1A1D26),
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = Color.White
-                        )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AsyncImage(
+                        model = resolveArtworkUrl(meta?.posterPath ?: meta?.backdropPath, tmdbSize = "w342"),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .width(126.dp)
+                            .aspectRatio(0.68f)
+                            .clip(RoundedCornerShape(12.dp))
+                    )
+                    Surface(
+                        onClick = onBack,
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0xFF1F232C)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, tint = Color.White)
+                            Text("Back", color = Color.White)
+                        }
                     }
                 }
-                Text(
-                    text = meta?.title ?: group.title,
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleLarge,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-
-        item {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val poster = resolveArtworkUrl(meta?.posterPath ?: meta?.backdropPath, tmdbSize = "w342")
-                AsyncImage(
-                    model = poster,
-                    contentDescription = group.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(width = 104.dp, height = 152.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF161922))
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = meta?.title ?: group.title,
+                            color = Color.White,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            onClick = onBack,
+                            shape = CircleShape,
+                            color = Color(0xFF1F232C),
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.MoreVert, contentDescription = null, tint = Color.White)
+                            }
+                        }
+                    }
                     Text(
-                        text = listOfNotNull(
-                            meta?.year,
-                            "Series",
-                            meta?.voteAverage?.takeIf { it > 0.0 }?.let { "★ ${String.format(Locale.US, "%.1f", it)}" }
-                        ).joinToString(" • "),
-                        color = Color(0xFFCBD5E1),
+                        text = listOfNotNull(meta?.year, "Series").joinToString(" • "),
+                        color = Color(0xFF9CA3AF),
                         fontSize = 13.sp
                     )
-                    group.episodes.firstOrNull()?.let { firstEp ->
-                        Button(
-                            onClick = { onPlayEpisode(firstEp) },
-                            shape = RoundedCornerShape(999.dp)
-                        ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null)
-                            Spacer(modifier = Modifier.size(6.dp))
-                            Text("Play")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val mins = (group.episodes.firstOrNull()?.durationMs ?: 0L) / 60_000L
+                        if (mins > 0L) MetaChip("${mins}m")
+                        if (meta?.voteAverage != null && meta.voteAverage > 0.0) {
+                            MetaChip("★ ${String.format(Locale.US, "%.1f", meta.voteAverage)}")
                         }
                     }
                 }
@@ -529,24 +1001,47 @@ fun UltraSeriesDetailScreen(
 
         meta?.overview?.takeIf { it.isNotBlank() }?.let { overview ->
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = overview,
-                        color = Color(0xFFE2E8F0),
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                        maxLines = if (expandedOverview) Int.MAX_VALUE else 4,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Surface(
-                        onClick = { expandedOverview = !expandedOverview },
-                        color = Color.Transparent
+                Text(
+                    text = overview,
+                    color = Color(0xFFE5E7EB),
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                )
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                group.episodes.firstOrNull()?.let { first ->
+                    Button(
+                        onClick = { onPlayEpisode(first) },
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF22D3EE),
+                            contentColor = Color.Black
+                        )
                     ) {
-                        Text(
-                            text = if (expandedOverview) "Show less" else "Read more",
-                            color = Color(0xFF38BDF8),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium
+                        Icon(Icons.Default.PlayArrow, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Play", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Surface(
+                    onClick = { hiddenFlag = !hiddenFlag },
+                    shape = CircleShape,
+                    color = Color(0xFF1F232C),
+                    modifier = Modifier.size(48.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.VisibilityOff,
+                            contentDescription = null,
+                            tint = if (hiddenFlag) Color(0xFF22D3EE) else Color.White
                         )
                     }
                 }
@@ -554,62 +1049,87 @@ fun UltraSeriesDetailScreen(
         }
 
         item {
-            Text(
-                text = "Episodes",
-                color = Color.White,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-        }
-
-        items(group.episodes, key = { it.uriString }) { episode ->
-            val thumb = resolveArtworkUrl(
-                meta?.backdropPath ?: meta?.posterPath,
-                tmdbSize = "w500"
-            )
-            Surface(
-                onClick = { onPlayEpisode(episode) },
-                shape = RoundedCornerShape(12.dp),
-                color = Color(0xFF151821),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                Text("Ready to play", color = Color(0xFF9CA3AF), fontSize = 13.sp)
+                Spacer(modifier = Modifier.height(10.dp))
+                MetaChip("Series")
+                Spacer(modifier = Modifier.height(18.dp))
+                Text("Seasons", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF151820),
+                    modifier = Modifier
+                        .width(138.dp)
+                        .aspectRatio(0.68f)
                 ) {
                     AsyncImage(
-                        model = thumb,
-                        contentDescription = episode.displayTitle,
+                        model = resolveArtworkUrl(meta?.posterPath ?: meta?.backdropPath, tmdbSize = "w342"),
+                        contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(width = 116.dp, height = 68.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF0E1117))
+                        modifier = Modifier.fillMaxSize()
                     )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text("Limited Series", color = Color(0xFF22D3EE), fontSize = 12.sp)
+                Text("${group.episodes.size} episodes", color = Color(0xFF9CA3AF), fontSize = 12.sp)
+                Spacer(modifier = Modifier.height(18.dp))
+                Text("Episodes", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        items(group.episodes.chunked(2)) { pair ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                pair.forEachIndexed { idx, ep ->
+                    val label = "${ep.episodeNumber ?: (idx + 1)}. ${ep.displayTitle}"
                     Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onPlayEpisode(ep) }
                     ) {
-                        val epLabel = episode.episodeNumber?.let { "Episode $it" } ?: episode.displayTitle
-                        Text(
-                            text = epLabel,
-                            color = Color.White,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                        AsyncImage(
+                            model = resolveArtworkUrl(meta?.backdropPath ?: meta?.posterPath, tmdbSize = "w500"),
+                            contentDescription = label,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(1.65f)
+                                .clip(RoundedCornerShape(14.dp))
                         )
+                        Spacer(modifier = Modifier.height(5.dp))
                         Text(
-                            text = episode.fileName,
-                            color = Color(0xFF94A3B8),
+                            text = label,
+                            color = Color.White,
                             fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
+                if (pair.size == 1) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun MetaChip(text: String) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = Color(0xFF1E222B)
+    ) {
+        Text(
+            text = text,
+            color = Color(0xFFE5E7EB),
+            fontSize = 12.sp,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+        )
     }
 }
