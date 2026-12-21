@@ -1,6 +1,5 @@
 package app.marlboroadvance.mpvex.ultra
 
-import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -52,8 +51,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -66,25 +63,25 @@ import coil.compose.AsyncImage
 import java.util.Locale
 
 private val AmoledBlack = Color(0xFF000000)
-private val GlassSurface = Color(0xFF141418).copy(alpha = 0.72f)
-private val GlassElevated = Color(0xFF1C1C22).copy(alpha = 0.84f)
+private val GlassSurface = Color(0xFF141418).copy(alpha = 0.78f)
+private val GlassElevated = Color(0xFF1C1C22).copy(alpha = 0.90f)
 private val GlassSheenBorder = Brush.verticalGradient(
     colors = listOf(
-        Color.White.copy(alpha = 0.22f),
-        Color.White.copy(alpha = 0.05f)
+        Color.White.copy(alpha = 0.24f),
+        Color.White.copy(alpha = 0.06f)
     )
 )
 private val GlassPillBorder = Brush.horizontalGradient(
     colors = listOf(
-        Color.White.copy(alpha = 0.24f),
-        Color.White.copy(alpha = 0.07f),
-        Color.White.copy(alpha = 0.20f)
+        Color.White.copy(alpha = 0.26f),
+        Color.White.copy(alpha = 0.08f),
+        Color.White.copy(alpha = 0.22f)
     )
 )
 private val PureWhite = Color(0xFFFFFFFF)
-private val TextPrimary = Color(0xFFF7F7FA)
-private val TextMuted = Color(0xFF9D9DA8)
-private val AmbientGlow = Color(0xFF3A4A6E).copy(alpha = 0.34f)
+private val TextPrimary = Color(0xFFFFFFFF)
+private val TextSecondary = Color(0xFFF2F2F7)
+private val TextMuted = Color(0xFFB4B4C0)
 private const val GRID_COLUMNS = 3
 
 @Composable
@@ -189,7 +186,7 @@ private fun HomeTabContent(
     ) {
         if (heroItems.isNotEmpty()) {
             item {
-                FrostedHeroPager(
+                CrispHeroPager(
                     items = heroItems,
                     onPlayMedia = onPlayMedia,
                     onOpenDetail = { item ->
@@ -258,10 +255,13 @@ private fun HomeTabContent(
                         val poster = group.tmdb?.posterPath
                             ?: group.episodes.firstNotNullOfOrNull { it.tmdb?.posterPath }
                             ?: group.tmdb?.backdropPath
+                        val groupProgress = group.episodes
+                            .mapNotNull { it.progress?.progressFraction }
+                            .maxOrNull() ?: 0f
                         GlassPosterCard(
                             title = group.tmdb?.title ?: group.title,
                             posterUrl = poster,
-                            progressFraction = 0f,
+                            progressFraction = groupProgress,
                             modifier = Modifier.weight(1f),
                             onClick = { onOpenSeriesDetail(group) }
                         )
@@ -344,7 +344,7 @@ private fun HomeTabContent(
 }
 
 @Composable
-private fun FrostedHeroPager(
+private fun CrispHeroPager(
     items: List<MediaItem>,
     onPlayMedia: (MediaItem) -> Unit,
     onOpenDetail: (MediaItem) -> Unit,
@@ -372,30 +372,7 @@ private fun FrostedHeroPager(
                         model = imageUrl,
                         contentDescription = title,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .then(
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                    Modifier.blur(2.dp)
-                                } else {
-                                    Modifier
-                                }
-                            )
-                    )
-                    AsyncImage(
-                        model = imageUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .alpha(0.28f)
-                            .then(
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                    Modifier.blur(48.dp)
-                                } else {
-                                    Modifier
-                                }
-                            )
+                        modifier = Modifier.fillMaxSize()
                     )
                 } else {
                     Box(
@@ -405,17 +382,17 @@ private fun FrostedHeroPager(
                     )
                 }
 
+                // Clean AMOLED vignette: sharp artwork in center, pure black fade at bottom
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(
-                                    AmoledBlack.copy(alpha = 0.55f),
-                                    AmbientGlow.copy(alpha = 0.16f),
-                                    AmoledBlack.copy(alpha = 0.88f),
-                                    AmoledBlack
-                                )
+                                0.0f to AmoledBlack.copy(alpha = 0.48f),
+                                0.25f to Color.Transparent,
+                                0.62f to AmoledBlack.copy(alpha = 0.65f),
+                                0.88f to AmoledBlack.copy(alpha = 0.96f),
+                                1.0f to AmoledBlack
                             )
                         )
                 )
@@ -430,8 +407,8 @@ private fun FrostedHeroPager(
                     Text(
                         text = if (isContinue) "CONTINUE YOUR STORY" else "FEATURED IN LIBRARY",
                         style = MaterialTheme.typography.labelSmall,
-                        color = PureWhite.copy(alpha = 0.78f),
-                        fontWeight = FontWeight.SemiBold,
+                        color = PureWhite,
+                        fontWeight = FontWeight.Bold,
                         letterSpacing = 1.6.sp
                     )
                     Text(
@@ -439,7 +416,7 @@ private fun FrostedHeroPager(
                         style = MaterialTheme.typography.headlineLarge,
                         color = TextPrimary,
                         fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = (-0.6).sp,
+                        letterSpacing = (-0.5).sp,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -447,7 +424,7 @@ private fun FrostedHeroPager(
                         Text(
                             text = overview,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = TextPrimary.copy(alpha = 0.78f),
+                            color = TextSecondary,
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -532,7 +509,7 @@ private fun FrostedHeroPager(
                             .height(5.dp)
                             .width(if (active) 20.dp else 5.dp)
                             .clip(CircleShape)
-                            .background(if (active) PureWhite else TextMuted.copy(alpha = 0.45f))
+                            .background(if (active) PureWhite else TextMuted.copy(alpha = 0.55f))
                     )
                 }
             }
@@ -570,14 +547,17 @@ private fun ContinueWatchingGlassCard(
                     modifier = Modifier.fillMaxSize()
                 )
             }
+        }
+        if (fraction > 0f) {
+            Spacer(modifier = Modifier.height(6.dp))
             LinearProgressIndicator(
-                progress = { fraction },
+                progress = { fraction.coerceIn(0f, 1f) },
                 color = PureWhite,
-                trackColor = AmoledBlack.copy(alpha = 0.65f),
+                trackColor = Color.White.copy(alpha = 0.16f),
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .height(3.dp)
+                    .clip(CircleShape)
             )
         }
         Spacer(modifier = Modifier.height(7.dp))
@@ -622,7 +602,7 @@ private fun GlassPosterCard(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.bodySmall,
-                    color = TextMuted,
+                    color = TextSecondary,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
@@ -630,23 +610,27 @@ private fun GlassPosterCard(
                         .padding(10.dp)
                 )
             }
-            if (progressFraction > 0f) {
-                LinearProgressIndicator(
-                    progress = { progressFraction },
-                    color = PureWhite,
-                    trackColor = AmoledBlack.copy(alpha = 0.7f),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(3.dp)
-                )
-            }
         }
+
+        if (progressFraction > 0f) {
+            Spacer(modifier = Modifier.height(6.dp))
+            LinearProgressIndicator(
+                progress = { progressFraction.coerceIn(0f, 1f) },
+                color = PureWhite,
+                trackColor = Color.White.copy(alpha = 0.16f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(CircleShape)
+            )
+        }
+
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = title,
             style = MaterialTheme.typography.bodySmall,
-            color = TextPrimary.copy(alpha = 0.92f),
+            color = TextPrimary,
+            fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -672,7 +656,7 @@ private fun SectionHeading(title: String, count: Int) {
         Text(
             text = "$count",
             style = MaterialTheme.typography.labelMedium,
-            color = TextMuted
+            color = TextSecondary
         )
     }
 }
@@ -704,10 +688,10 @@ private fun SearchTabContent(
                 singleLine = true,
                 shape = RoundedCornerShape(20.dp),
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Search movies & shows") },
+                label = { Text("Search movies & shows", color = TextSecondary) },
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = PureWhite.copy(alpha = 0.55f),
-                    unfocusedBorderColor = Color.White.copy(alpha = 0.16f),
+                    focusedBorderColor = PureWhite.copy(alpha = 0.65f),
+                    unfocusedBorderColor = Color.White.copy(alpha = 0.20f),
                     focusedContainerColor = GlassSurface,
                     unfocusedContainerColor = GlassSurface,
                     focusedTextColor = TextPrimary,
@@ -721,7 +705,8 @@ private fun SearchTabContent(
                 Text(
                     text = "SHOWS",
                     style = MaterialTheme.typography.labelMedium,
-                    color = TextMuted,
+                    color = TextSecondary,
+                    fontWeight = FontWeight.Bold,
                     letterSpacing = 1.4.sp
                 )
             }
@@ -737,10 +722,13 @@ private fun SearchTabContent(
                         val poster = group.tmdb?.posterPath
                             ?: group.episodes.firstNotNullOfOrNull { it.tmdb?.posterPath }
                             ?: group.tmdb?.backdropPath
+                        val groupProgress = group.episodes
+                            .mapNotNull { it.progress?.progressFraction }
+                            .maxOrNull() ?: 0f
                         GlassPosterCard(
                             title = group.tmdb?.title ?: group.title,
                             posterUrl = poster,
-                            progressFraction = 0f,
+                            progressFraction = groupProgress,
                             modifier = Modifier.weight(1f),
                             onClick = { onOpenSeriesDetail(group) }
                         )
@@ -757,7 +745,8 @@ private fun SearchTabContent(
                 Text(
                     text = "MOVIES",
                     style = MaterialTheme.typography.labelMedium,
-                    color = TextMuted,
+                    color = TextSecondary,
+                    fontWeight = FontWeight.Bold,
                     letterSpacing = 1.4.sp
                 )
             }
@@ -818,11 +807,11 @@ private fun SettingsTabContent(
             Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Movies indexed: ${state.movies.size}", color = TextPrimary)
                 Text("Series groups: ${state.series.size}", color = TextPrimary)
-                Text("In progress: ${state.continueWatching.size}", color = TextMuted)
+                Text("In progress: ${state.continueWatching.size}", color = TextSecondary)
                 Text(
                     text = "TMDB enrichment: ${if (enrichTmdbEnabled) "Enabled" else "Off"}",
                     color = PureWhite,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                     modifier = Modifier.clickable { onToggleEnrich(!enrichTmdbEnabled) }
                 )
             }
@@ -846,15 +835,7 @@ private fun FloatingGlassNavBar(
     Surface(
         shape = RoundedCornerShape(34.dp),
         color = GlassElevated,
-        modifier = modifier
-            .then(
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    Modifier.blur(0.dp)
-                } else {
-                    Modifier
-                }
-            )
-            .border(1.dp, GlassPillBorder, RoundedCornerShape(34.dp))
+        modifier = modifier.border(1.dp, GlassPillBorder, RoundedCornerShape(34.dp))
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -868,7 +849,7 @@ private fun FloatingGlassNavBar(
                     Icon(
                         Icons.Filled.Home,
                         contentDescription = "Home",
-                        tint = if (selectedTab == 0) AmoledBlack else TextMuted
+                        tint = if (selectedTab == 0) AmoledBlack else TextSecondary
                     )
                 },
                 onClick = { onSelectTab(0) }
@@ -877,14 +858,14 @@ private fun FloatingGlassNavBar(
                 Icon(
                     Icons.Filled.Search,
                     contentDescription = "Search",
-                    tint = if (selectedTab == 1) PureWhite else TextMuted
+                    tint = if (selectedTab == 1) PureWhite else TextSecondary
                 )
             }
             IconButton(onClick = { onSelectTab(2) }) {
                 Icon(
                     Icons.Filled.Settings,
                     contentDescription = "Settings",
-                    tint = if (selectedTab == 2) PureWhite else TextMuted
+                    tint = if (selectedTab == 2) PureWhite else TextSecondary
                 )
             }
         }
