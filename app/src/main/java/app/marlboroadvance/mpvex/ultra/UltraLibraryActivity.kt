@@ -1,14 +1,17 @@
 package app.marlboroadvance.mpvex.ultra
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -29,6 +32,7 @@ class UltraLibraryActivity : ComponentActivity() {
             var isLoading by remember { mutableStateOf(true) }
             var errorMessage by remember { mutableStateOf<String?>(null) }
             var selectedSeries by remember { mutableStateOf<SeriesGroup?>(null) }
+            var selectedTab by remember { mutableIntStateOf(0) } // 0 = Home/Movies, 1 = Series, 2 = Search
 
             suspend fun runScan() {
                 isLoading = true
@@ -52,13 +56,31 @@ class UltraLibraryActivity : ComponentActivity() {
                 runScan()
             }
 
+            // Step-by-step back:
+            // Series Detail -> Series (1) -> Home (0) -> Exit app
+            BackHandler(enabled = selectedSeries != null || selectedTab != 0) {
+                when {
+                    selectedSeries != null -> {
+                        selectedSeries = null
+                        selectedTab = 1
+                    }
+                    selectedTab == 2 -> selectedTab = 0
+                    selectedTab == 1 -> selectedTab = 0
+                }
+            }
+
             UltraLibraryHost(
                 state = libraryState,
                 isLoading = isLoading,
                 errorMessage = errorMessage,
                 selectedSeries = selectedSeries,
+                selectedTab = selectedTab,
+                onSelectTab = { tab -> selectedTab = tab },
                 onSelectSeries = { group -> selectedSeries = group },
-                onClearSeries = { selectedSeries = null },
+                onClearSeries = {
+                    selectedSeries = null
+                    selectedTab = 1
+                },
                 onRescan = {
                     scope.launch {
                         runScan()
@@ -92,7 +114,7 @@ class UltraLibraryActivity : ComponentActivity() {
     }
 }
 
-private fun scanUltraLibrary(context: android.content.Context): UltraLibraryState {
+private fun scanUltraLibrary(context: Context): UltraLibraryState {
     val scannerObj = UltraLibraryScanner
     val candidateNames = listOf("scan", "scanLibrary", "scanMedia", "loadLibrary")
     for (name in candidateNames) {
@@ -116,6 +138,8 @@ fun UltraLibraryHost(
     isLoading: Boolean,
     errorMessage: String?,
     selectedSeries: SeriesGroup?,
+    selectedTab: Int,
+    onSelectTab: (Int) -> Unit,
     onSelectSeries: (SeriesGroup) -> Unit,
     onClearSeries: () -> Unit,
     onRescan: () -> Unit,
@@ -135,6 +159,8 @@ fun UltraLibraryHost(
         )
         UltraLibraryScreen(
             state = effectiveState,
+            selectedTab = selectedTab,
+            onSelectTab = onSelectTab,
             onPlayMedia = onPlayMedia,
             onOpenSeries = onSelectSeries,
             onRescan = onRescan,
