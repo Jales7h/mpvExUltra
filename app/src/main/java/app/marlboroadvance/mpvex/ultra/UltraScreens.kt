@@ -1,6 +1,7 @@
 package app.marlboroadvance.mpvex.ultra
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,36 +9,42 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -53,152 +60,242 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import java.util.Locale
 
-private val OttBg = Color(0xFF07090D)
-private val OttSurface = Color(0xFF11151E)
-private val OttAccent = Color(0xFF22D3EE)
-private val OttTextMuted = Color(0xFF9CA3AF)
+private val AmoledBlack = Color(0xFF000000)
+private val AmoledSurface = Color(0xFF0C0C0F)
+private val AmoledElevated = Color(0xFF16161B)
+private val AmoledBorder = Color(0xFF26262E)
+private val AccentCyan = Color(0xFF26C6DA)
+private val TextPrimary = Color(0xFFF5F5F7)
+private val TextMuted = Color(0xFF9E9EA8)
 
 @Composable
 fun UltraLibraryScreen(
     state: UltraLibraryState,
     onRefresh: () -> Unit,
     onPlayMedia: (MediaItem) -> Unit,
-    onOpenSeries: (SeriesGroup) -> Unit,
-    onOpenDetails: (MediaItem) -> Unit = onPlayMedia
+    onOpenMovieDetail: (MediaItem) -> Unit,
+    onOpenSeriesDetail: (SeriesGroup) -> Unit
 ) {
-    var query by remember { mutableStateOf("") }
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var searchQuery by remember { mutableStateOf("") }
+    var enrichTmdbEnabled by remember { mutableStateOf(true) }
 
-    val filteredMovies = remember(state.movies, query) {
-        val q = query.trim().lowercase(Locale.ROOT)
-        if (q.isEmpty()) {
-            state.movies
-        } else {
-            state.movies.filter { movie ->
-                movie.displayTitle.lowercase(Locale.ROOT).contains(q) ||
-                    movie.tmdb?.title?.lowercase(Locale.ROOT)?.contains(q) == true
+    val heroItems = remember(state.continueWatching, state.movies, state.series) {
+        buildList {
+            addAll(state.continueWatching.take(5))
+            if (isEmpty()) {
+                addAll(state.movies.take(4))
+                state.series.take(3).forEach { group ->
+                    group.episodes.firstOrNull()?.let { ep ->
+                        add(ep.copy(displayTitle = group.title, tmdb = group.tmdb ?: ep.tmdb))
+                    }
+                }
             }
         }
     }
 
-    val filteredSeries = remember(state.series, query) {
-        val q = query.trim().lowercase(Locale.ROOT)
-        if (q.isEmpty()) {
-            state.series
-        } else {
-            state.series.filter { group ->
-                group.title.lowercase(Locale.ROOT).contains(q) ||
-                    group.tmdb?.title?.lowercase(Locale.ROOT)?.contains(q) == true
-            }
+    val filteredMovies = remember(state.movies, searchQuery) {
+        val q = searchQuery.trim().lowercase(Locale.ROOT)
+        if (q.isBlank()) state.movies else state.movies.filter {
+            (it.tmdb?.title ?: it.displayTitle).lowercase(Locale.ROOT).contains(q) ||
+                it.fileName.lowercase(Locale.ROOT).contains(q)
         }
     }
 
-    val heroItem = filteredMovies.firstOrNull { !it.tmdb?.backdropPath.isNullOrBlank() }
-        ?: filteredMovies.firstOrNull()
-        ?: filteredSeries.firstOrNull()?.episodes?.firstOrNull()
+    val filteredSeries = remember(state.series, searchQuery) {
+        val q = searchQuery.trim().lowercase(Locale.ROOT)
+        if (q.isBlank()) state.series else state.series.filter {
+            (it.tmdb?.title ?: it.title).lowercase(Locale.ROOT).contains(q)
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(OttBg)
+            .background(AmoledBlack)
     ) {
-        if (state.isLoading && state.movies.isEmpty() && state.series.isEmpty()) {
-            CircularProgressIndicator(
-                color = OttAccent,
-                modifier = Modifier.align(Alignment.Center)
+        when (selectedTab) {
+            0 -> HomeTabContent(
+                state = state,
+                heroItems = heroItems,
+                onRefresh = onRefresh,
+                onPlayMedia = onPlayMedia,
+                onOpenMovieDetail = onOpenMovieDetail,
+                onOpenSeriesDetail = onOpenSeriesDetail
             )
-            return@Box
+
+            1 -> SearchTabContent(
+                query = searchQuery,
+                onQueryChange = { searchQuery = it },
+                movies = filteredMovies,
+                series = filteredSeries,
+                onOpenMovieDetail = onOpenMovieDetail,
+                onOpenSeriesDetail = onOpenSeriesDetail
+            )
+
+            else -> SettingsTabContent(
+                state = state,
+                enrichTmdbEnabled = enrichTmdbEnabled,
+                onToggleEnrich = { enrichTmdbEnabled = it },
+                onRefresh = onRefresh
+            )
         }
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(22.dp)
-        ) {
+        FloatingBottomNavBar(
+            selectedTab = selectedTab,
+            onSelectTab = { selectedTab = it },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 16.dp)
+        )
+    }
+}
+
+@Composable
+private fun HomeTabContent(
+    state: UltraLibraryState,
+    heroItems: List<MediaItem>,
+    onRefresh: () -> Unit,
+    onPlayMedia: (MediaItem) -> Unit,
+    onOpenMovieDetail: (MediaItem) -> Unit,
+    onOpenSeriesDetail: (SeriesGroup) -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 104.dp)
+    ) {
+        if (heroItems.isNotEmpty()) {
             item {
-                OttTopBar(
-                    query = query,
-                    onQueryChange = { query = it },
+                DynamicHeroPager(
+                    items = heroItems,
+                    onPlayMedia = onPlayMedia,
+                    onOpenDetail = { item ->
+                        if (item.kind == MediaKind.SERIES_EPISODE && !item.seriesKey.isNullOrBlank()) {
+                            val group = state.series.firstOrNull { it.key == item.seriesKey }
+                            if (group != null) onOpenSeriesDetail(group) else onOpenMovieDetail(item)
+                        } else {
+                            onOpenMovieDetail(item)
+                        }
+                    },
                     onRefresh = onRefresh
                 )
             }
+        }
 
-            if (state.errorMessage != null) {
-                item {
-                    Surface(
-                        color = Color(0xFF2A1215),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                    ) {
-                        Text(
-                            text = state.errorMessage,
-                            color = Color(0xFFFCA5A5),
-                            modifier = Modifier.padding(14.dp)
+        if (state.continueWatching.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Continue watching",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${state.continueWatching.size} in progress",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted
+                    )
+                }
+
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(state.continueWatching, key = { it.id }) { item ->
+                        ContinueWatchingCard(
+                            item = item,
+                            onClick = { onOpenMovieDetail(item) }
                         )
                     }
                 }
             }
+        }
 
-            if (heroItem != null) {
-                item {
-                    OttHeroCard(
-                        item = heroItem,
-                        onPlay = { onPlayMedia(heroItem) },
-                        onInfo = { onOpenDetails(heroItem) },
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    )
-                }
-            }
-
-            if (filteredMovies.isNotEmpty()) {
-                item {
-                    OttSectionHeader(
-                        title = "Your movies",
-                        trailing = "${filteredMovies.size} titles"
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        items(filteredMovies) { movie ->
-                            OttPosterCard(
-                                title = movie.tmdb?.title ?: movie.displayTitle,
-                                subtitle = movie.tmdb?.year?.toString() ?: formatBytes(movie.sizeBytes),
-                                imageUrl = tmdbImageUrl(
-                                    path = movie.tmdb?.posterPath ?: movie.tmdb?.backdropPath,
-                                    size = "w342"
-                                ),
-                                onClick = { onOpenDetails(movie) }
-                            )
-                        }
+        if (state.series.isNotEmpty()) {
+            item {
+                RailHeader(title = "Shows", count = state.series.size)
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(state.series, key = { it.key }) { group ->
+                        val poster = group.tmdb?.posterPath
+                            ?: group.episodes.firstNotNullOfOrNull { it.tmdb?.posterPath }
+                            ?: group.tmdb?.backdropPath
+                        val title = group.tmdb?.title ?: group.title
+                        PosterCard(
+                            title = title,
+                            posterUrl = poster,
+                            progressFraction = 0f,
+                            onClick = { onOpenSeriesDetail(group) }
+                        )
                     }
                 }
             }
+        }
 
-            if (filteredSeries.isNotEmpty()) {
-                item {
-                    OttSectionHeader(
-                        title = "Series",
-                        trailing = "${filteredSeries.size} shows"
+        if (state.movies.isNotEmpty()) {
+            item {
+                RailHeader(title = "Movies", count = state.movies.size)
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(state.movies, key = { it.id }) { movie ->
+                        val poster = movie.tmdb?.posterPath ?: movie.tmdb?.backdropPath
+                        val title = movie.tmdb?.title ?: movie.displayTitle
+                        PosterCard(
+                            title = title,
+                            posterUrl = poster,
+                            progressFraction = movie.progress?.progressFraction ?: 0f,
+                            onClick = { onOpenMovieDetail(movie) }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (state.isLoading && heroItems.isEmpty() && state.movies.isEmpty() && state.series.isEmpty()) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 140.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = AccentCyan)
+                }
+            }
+        } else if (!state.isLoading && heroItems.isEmpty() && state.movies.isEmpty() && state.series.isEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 120.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = state.errorMessage ?: "No local media found",
+                        color = TextMuted,
+                        style = MaterialTheme.typography.bodyLarge
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    Button(
+                        onClick = onRefresh,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AccentCyan,
+                            contentColor = AmoledBlack
+                        )
                     ) {
-                        items(filteredSeries) { group ->
-                            OttPosterCard(
-                                title = group.tmdb?.title ?: group.title,
-                                subtitle = "${group.episodes.size} ep",
-                                imageUrl = tmdbImageUrl(
-                                    path = group.tmdb?.posterPath ?: group.tmdb?.backdropPath,
-                                    size = "w342"
-                                ),
-                                onClick = { onOpenSeries(group) }
-                            )
-                        }
+                        Text("Rescan library")
                     }
                 }
             }
@@ -207,166 +304,164 @@ fun UltraLibraryScreen(
 }
 
 @Composable
-private fun OttTopBar(
-    query: String,
-    onQueryChange: (String) -> Unit,
+private fun DynamicHeroPager(
+    items: List<MediaItem>,
+    onPlayMedia: (MediaItem) -> Unit,
+    onOpenDetail: (MediaItem) -> Unit,
     onRefresh: () -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 16.dp, end = 16.dp, top = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = "mpvExUltra",
-                color = Color.White,
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold
-            )
-            FilledIconButton(
-                onClick = onRefresh,
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = OttSurface,
-                    contentColor = Color.White
-                )
-            ) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Rescan")
-            }
-        }
-
-        OutlinedTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            singleLine = true,
-            placeholder = { Text("Search movies or series", color = OttTextMuted) },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = null,
-                    tint = OttTextMuted
-                )
-            },
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = OttSurface,
-                unfocusedContainerColor = OttSurface,
-                focusedTextColor = Color.White,
-                unfocusedTextColor = Color.White,
-                focusedBorderColor = OttAccent.copy(alpha = 0.7f),
-                unfocusedBorderColor = Color.Transparent
-            ),
-            modifier = Modifier.fillMaxWidth()
-        )
-    }
-}
-
-@Composable
-private fun OttHeroCard(
-    item: MediaItem,
-    onPlay: () -> Unit,
-    onInfo: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val tmdb = item.tmdb
-    val backdropUrl = tmdbImageUrl(
-        path = tmdb?.backdropPath ?: tmdb?.posterPath,
-        size = "w780"
-    )
+    val pagerState = rememberPagerState(pageCount = { items.size })
 
     Box(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxWidth()
-            .height(390.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(OttSurface)
-            .clickable(onClick = onInfo)
+            .height(440.dp)
     ) {
-        if (backdropUrl != null) {
-            AsyncImage(
-                model = backdropUrl,
-                contentDescription = tmdb?.title ?: item.displayTitle,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxSize()
+        ) { page ->
+            val item = items[page]
+            val imageUrl = item.tmdb?.backdropPath ?: item.tmdb?.posterPath
+            val title = item.tmdb?.title ?: item.displayTitle
+            val isContinue = item.progress?.isInProgress == true
+
+            Box(modifier = Modifier.fillMaxSize()) {
+                if (!imageUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = imageUrl,
+                        contentDescription = title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(AmoledElevated)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    AmoledBlack.copy(alpha = 0.45f),
+                                    Color.Transparent,
+                                    AmoledBlack.copy(alpha = 0.85f),
+                                    AmoledBlack
+                                )
+                            )
+                        )
+                )
+
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 22.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = if (isContinue) "CONTINUE YOUR STORY" else "FEATURED IN LIBRARY",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = AccentCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    item.tmdb?.overview?.takeIf { it.isNotBlank() }?.let { overview ->
+                        Text(
+                            text = overview,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextPrimary.copy(alpha = 0.82f),
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(top = 4.dp)
+                    ) {
+                        Surface(
+                            onClick = { onPlayMedia(item) },
+                            shape = CircleShape,
+                            color = AccentCyan,
+                            modifier = Modifier.size(54.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.PlayArrow,
+                                    contentDescription = "Play",
+                                    tint = AmoledBlack,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                        }
+
+                        Surface(
+                            onClick = { onOpenDetail(item) },
+                            shape = CircleShape,
+                            color = AmoledElevated.copy(alpha = 0.9f),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .border(1.dp, AmoledBorder, CircleShape)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.Info,
+                                    contentDescription = "Details",
+                                    tint = TextPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        IconButton(
+            onClick = onRefresh,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(12.dp)
+                .size(42.dp)
+                .clip(CircleShape)
+                .background(AmoledBlack.copy(alpha = 0.65f))
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Refresh,
+                contentDescription = "Refresh library",
+                tint = TextPrimary
             )
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        0.45f to Color(0x6607090D),
-                        1.0f to Color(0xF207090D)
-                    )
-                )
-        )
-
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = "CONTINUE YOUR STORY",
-                color = OttAccent,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = tmdb?.title ?: item.displayTitle,
-                color = Color.White,
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            val overview = tmdb?.overview.orEmpty()
-            if (overview.isNotBlank()) {
-                Text(
-                    text = overview,
-                    color = Color(0xFFE5E7EB),
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Spacer(modifier = Modifier.height(4.dp))
+        if (items.size > 1) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 20.dp, bottom = 28.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Button(
-                    onClick = onPlay,
-                    shape = RoundedCornerShape(999.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = OttAccent,
-                        contentColor = Color(0xFF061014)
-                    )
-                ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Play", fontWeight = FontWeight.Bold)
-                }
-
-                IconButton(
-                    onClick = onInfo,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(Color(0x881F2937))
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Info,
-                        contentDescription = "Details",
-                        tint = Color.White
+                repeat(items.size) { index ->
+                    val active = pagerState.currentPage == index
+                    Box(
+                        modifier = Modifier
+                            .height(6.dp)
+                            .width(if (active) 18.dp else 6.dp)
+                            .clip(CircleShape)
+                            .background(if (active) AccentCyan else TextMuted.copy(alpha = 0.5f))
                     )
                 }
             }
@@ -375,10 +470,61 @@ private fun OttHeroCard(
 }
 
 @Composable
-private fun OttPosterCard(
+private fun ContinueWatchingCard(
+    item: MediaItem,
+    onClick: () -> Unit
+) {
+    val imageUrl = item.tmdb?.backdropPath ?: item.tmdb?.posterPath
+    val title = item.tmdb?.title ?: item.displayTitle
+    val fraction = item.progress?.progressFraction ?: 0f
+
+    Column(
+        modifier = Modifier
+            .width(210.dp)
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(16.dp))
+                .background(AmoledElevated)
+                .border(1.dp, AmoledBorder, RoundedCornerShape(16.dp))
+        ) {
+            if (!imageUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = imageUrl,
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            LinearProgressIndicator(
+                progress = { fraction },
+                color = AccentCyan,
+                trackColor = AmoledBlack.copy(alpha = 0.7f),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(4.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun PosterCard(
     title: String,
-    subtitle: String,
-    imageUrl: String?,
+    posterUrl: String?,
+    progressFraction: Float,
     onClick: () -> Unit
 ) {
     Column(
@@ -389,71 +535,274 @@ private fun OttPosterCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(204.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(OttSurface)
+                .aspectRatio(2f / 3f)
+                .clip(RoundedCornerShape(16.dp))
+                .background(AmoledElevated)
+                .border(1.dp, AmoledBorder, RoundedCornerShape(16.dp))
         ) {
-            if (imageUrl != null) {
+            if (!posterUrl.isNullOrBlank()) {
                 AsyncImage(
-                    model = imageUrl,
+                    model = posterUrl,
                     contentDescription = title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
+            } else {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(10.dp)
+                )
+            }
+            if (progressFraction > 0f) {
+                LinearProgressIndicator(
+                    progress = { progressFraction },
+                    color = AccentCyan,
+                    trackColor = AmoledBlack.copy(alpha = 0.75f),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(3.dp)
+                )
             }
         }
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = title,
-            color = Color.White,
             style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
+            color = TextPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = subtitle,
-            color = OttTextMuted,
-            style = MaterialTheme.typography.bodySmall,
-            maxLines = 1
         )
     }
 }
 
 @Composable
-private fun OttSectionHeader(title: String, trailing: String) {
+private fun RailHeader(title: String, count: Int) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.SpaceBetween
+            .padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = title,
-            color = Color.White,
             style = MaterialTheme.typography.titleLarge,
+            color = TextPrimary,
             fontWeight = FontWeight.Bold
         )
         Text(
-            text = trailing,
-            color = OttTextMuted,
-            style = MaterialTheme.typography.bodyMedium
+            text = "$count",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextMuted
         )
     }
 }
 
-private fun tmdbImageUrl(path: String?, size: String): String? {
-    if (path.isNullOrBlank()) return null
-    return if (path.startsWith("http")) path else "https://image.tmdb.org/t/p/$size$path"
+@Composable
+private fun SearchTabContent(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    movies: List<MediaItem>,
+    series: List<SeriesGroup>,
+    onOpenMovieDetail: (MediaItem) -> Unit,
+    onOpenSeriesDetail: (SeriesGroup) -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(top = 12.dp, bottom = 108.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Search movies & shows") }
+            )
+        }
+
+        if (series.isNotEmpty()) {
+            item { Text("Shows", style = MaterialTheme.typography.titleMedium, color = AccentCyan) }
+            items(series, key = { "s_${it.key}" }) { group ->
+                Surface(
+                    onClick = { onOpenSeriesDetail(group) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = AmoledSurface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, AmoledBorder, RoundedCornerShape(14.dp))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(46.dp)
+                                .aspectRatio(2f / 3f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(AmoledElevated)
+                        ) {
+                            val url = group.tmdb?.posterPath ?: group.tmdb?.backdropPath
+                            if (!url.isNullOrBlank()) {
+                                AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            }
+                        }
+                        Column {
+                            Text(group.tmdb?.title ?: group.title, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                            Text("${group.episodeCount} episodes", color = TextMuted, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (movies.isNotEmpty()) {
+            item { Text("Movies", style = MaterialTheme.typography.titleMedium, color = AccentCyan) }
+            items(movies, key = { "m_${it.id}" }) { movie ->
+                Surface(
+                    onClick = { onOpenMovieDetail(movie) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = AmoledSurface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, AmoledBorder, RoundedCornerShape(14.dp))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(46.dp)
+                                .aspectRatio(2f / 3f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(AmoledElevated)
+                        ) {
+                            val url = movie.tmdb?.posterPath ?: movie.tmdb?.backdropPath
+                            if (!url.isNullOrBlank()) {
+                                AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            }
+                        }
+                        Column {
+                            Text(movie.tmdb?.title ?: movie.displayTitle, color = TextPrimary, fontWeight = FontWeight.SemiBold)
+                            Text(movie.fileName, color = TextMuted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
-private fun formatBytes(bytes: Long): String {
-    if (bytes <= 0L) return ""
-    val gb = bytes / (1024.0 * 1024.0 * 1024.0)
-    return if (gb >= 1.0) {
-        String.format(Locale.US, "%.2f GB", gb)
-    } else {
-        String.format(Locale.US, "%.0f MB", bytes / (1024.0 * 1024.0))
+@Composable
+private fun SettingsTabContent(
+    state: UltraLibraryState,
+    enrichTmdbEnabled: Boolean,
+    onToggleEnrich: (Boolean) -> Unit,
+    onRefresh: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text("Ultra Settings", style = MaterialTheme.typography.headlineSmall, color = TextPrimary, fontWeight = FontWeight.Bold)
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = AmoledSurface,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, AmoledBorder, RoundedCornerShape(16.dp))
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Movies indexed: ${state.movies.size}", color = TextPrimary)
+                Text("Series groups: ${state.series.size}", color = TextPrimary)
+                Text("In progress: ${state.continueWatching.size}", color = TextMuted)
+                Text(
+                    text = "TMDB enrichment: ${if (enrichTmdbEnabled) "Enabled" else "Off"}",
+                    color = AccentCyan,
+                    modifier = Modifier.clickable { onToggleEnrich(!enrichTmdbEnabled) }
+                )
+            }
+        }
+        Button(
+            onClick = onRefresh,
+            colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = AmoledBlack)
+        ) {
+            Text("Rescan & sync library")
+        }
+    }
+}
+
+@Composable
+private fun FloatingBottomNavBar(
+    selectedTab: Int,
+    onSelectTab: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(32.dp),
+        color = AmoledElevated.copy(alpha = 0.96f),
+        modifier = modifier.border(1.dp, AmoledBorder, RoundedCornerShape(32.dp))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            NavPill(
+                label = "Home",
+                selected = selectedTab == 0,
+                icon = { Icon(Icons.Filled.Home, contentDescription = "Home", tint = if (selectedTab == 0) TextPrimary else TextMuted) },
+                onClick = { onSelectTab(0) }
+            )
+            IconButton(onClick = { onSelectTab(1) }) {
+                Icon(Icons.Filled.Search, contentDescription = "Search", tint = if (selectedTab == 1) AccentCyan else TextMuted)
+            }
+            IconButton(onClick = { onSelectTab(2) }) {
+                Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = if (selectedTab == 2) AccentCyan else TextMuted)
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavPill(
+    label: String,
+    selected: Boolean,
+    icon: @Composable () -> Unit,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(24.dp),
+        color = if (selected) AmoledSurface else Color.Transparent
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            icon()
+            if (selected) {
+                Text(label, color = TextPrimary, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            }
+        }
     }
 }
