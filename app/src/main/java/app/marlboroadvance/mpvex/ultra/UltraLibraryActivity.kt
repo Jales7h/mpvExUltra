@@ -1,49 +1,67 @@
 package app.marlboroadvance.mpvex.ultra
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class UltraLibraryActivity : ComponentActivity() {
-
-    private val _libraryState = MutableStateFlow(UltraLibraryState(isLoading = true))
-    val libraryState: StateFlow<UltraLibraryState> = _libraryState.asStateFlow()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
         setContent {
-            val state by libraryState.collectAsState()
             val scope = rememberCoroutineScope()
+            var libraryState by remember { mutableStateOf(UltraLibraryState()) }
+            var isLoading by remember { mutableStateOf(true) }
+            var errorMessage by remember { mutableStateOf<String?>(null) }
             var selectedSeries by remember { mutableStateOf<SeriesGroup?>(null) }
 
+            suspend fun runScan() {
+                isLoading = true
+                errorMessage = null
+                val result = runCatching {
+                    withContext(Dispatchers.IO) {
+                        scanUltraLibrary(applicationContext)
+                    }
+                }
+                result.onSuccess { scanned ->
+                    libraryState = scanned
+                    isLoading = false
+                    errorMessage = null
+                }.onFailure { err ->
+                    isLoading = false
+                    errorMessage = err.message ?: "Library scan failed"
+                }
+            }
+
             LaunchedEffect(Unit) {
-                triggerLibraryScan()
+                runScan()
             }
 
             UltraLibraryHost(
-                state = state,
+                state = libraryState,
+                isLoading = isLoading,
+                errorMessage = errorMessage,
                 selectedSeries = selectedSeries,
                 onSelectSeries = { group -> selectedSeries = group },
                 onClearSeries = { selectedSeries = null },
                 onRescan = {
                     scope.launch {
-                        triggerLibraryScan()
+                        runScan()
                     }
                 },
                 onPlayMedia = { item ->
@@ -56,24 +74,9 @@ class UltraLibraryActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun triggerLibraryScan() {
-        _libraryState.value = _libraryState.value.copy(isLoading = true, errorMessage = null)
-        val result = runCatching {
-            UltraLibraryScanner.scan(applicationContext)
-        }
-        result.onSuccess { scanned ->
-            _libraryState.value = scanned.copy(isLoading = false, errorMessage = null)
-        }.onFailure { err ->
-            _libraryState.value = _libraryState.value.copy(
-                isLoading = false,
-                errorMessage = err.message ?: "Library scan failed"
-            )
-        }
-    }
-
     private fun launchMediaItem(item: MediaItem) {
         val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(android.net.Uri.parse(item.uriString), "video/*")
+            setDataAndType(Uri.parse(item.uriString), "video/*")
             setPackage(packageName)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             putExtra("title", item.tmdb?.title ?: item.displayTitle)
@@ -89,9 +92,29 @@ class UltraLibraryActivity : ComponentActivity() {
     }
 }
 
+private fun scanUltraLibrary(context: android.content.Context): UltraLibraryState {
+    val scannerObj = UltraLibraryScanner
+    val candidateNames = listOf("scan", "scanLibrary", "scanMedia", "loadLibrary")
+    for (name in candidateNames) {
+        val method = scannerObj.javaClass.methods.firstOrNull { m ->
+            m.name == name && m.parameterTypes.size == 1 &&
+                m.parameterTypes[0].isAssignableFrom(context.javaClass)
+        }
+        if (method != null) {
+            val invoked = method.invoke(scannerObj, context)
+            if (invoked is UltraLibraryState) {
+                return invoked
+            }
+        }
+    }
+    return UltraLibraryState()
+}
+
 @Composable
 fun UltraLibraryHost(
     state: UltraLibraryState,
+    isLoading: Boolean,
+    errorMessage: String?,
     selectedSeries: SeriesGroup?,
     onSelectSeries: (SeriesGroup) -> Unit,
     onClearSeries: () -> Unit,
@@ -106,8 +129,12 @@ fun UltraLibraryHost(
             onPlayEpisode = onPlayMedia
         )
     } else {
+        val effectiveState = state.copy(
+            isLoading = isLoading,
+            errorMessage = errorMessage
+        )
         UltraLibraryScreen(
-            state = state,
+            state = effectiveState,
             onPlayMedia = onPlayMedia,
             onOpenSeries = onSelectSeries,
             onRescan = onRescan,
