@@ -3,6 +3,7 @@ package app.marlboroadvance.mpvex.ultra
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +46,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import kotlinx.coroutines.delay
 import java.util.Locale
 
 private val AmoledBlack = Color(0xFF000000)
@@ -98,9 +101,32 @@ fun UltraLibraryScreen(
     var enrichTmdbEnabled by remember { mutableStateOf(true) }
 
     val heroItems = remember(state.continueWatching, state.movies, state.series) {
-        buildList {
-            addAll(state.continueWatching.take(5))
-            if (isEmpty()) {
+        val allSeriesEpisodes = state.series.flatMap { group ->
+            group.episodes.map { ep ->
+                ep.copy(
+                    displayTitle = group.tmdb?.title ?: group.title,
+                    tmdb = group.tmdb ?: ep.tmdb
+                )
+            }
+        }
+        val allMedia = state.movies + allSeriesEpisodes
+
+        val inProgress = allMedia
+            .filter { it.progress?.isInProgress == true }
+            .sortedByDescending { it.progress?.lastPlayedEpochMs ?: 0L }
+
+        val watched = allMedia
+            .filter { it.progress?.completed == true }
+            .sortedByDescending { it.progress?.lastPlayedEpochMs ?: 0L }
+
+        val prioritized = (inProgress + watched)
+            .distinctBy { it.uriString }
+            .take(5)
+
+        if (prioritized.isNotEmpty()) {
+            prioritized
+        } else {
+            buildList {
                 addAll(state.movies.take(4))
                 state.series.take(3).forEach { group ->
                     group.episodes.firstOrNull()?.let { ep ->
@@ -356,6 +382,16 @@ private fun CrispHeroPager(
     onRefresh: () -> Unit
 ) {
     val pagerState = rememberPagerState(pageCount = { items.size })
+    val isDragged by pagerState.interactionSource.collectIsDraggedAsState()
+
+    LaunchedEffect(items.size, isDragged) {
+        if (items.size <= 1 || isDragged) return@LaunchedEffect
+        while (true) {
+            delay(5500L)
+            val nextPage = (pagerState.currentPage + 1) % items.size
+            pagerState.animateScrollToPage(nextPage)
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -370,6 +406,12 @@ private fun CrispHeroPager(
             val imageUrl = item.tmdb?.backdropPath ?: item.tmdb?.posterPath
             val title = item.tmdb?.title ?: item.displayTitle
             val isContinue = item.progress?.isInProgress == true
+            val isWatched = item.progress?.completed == true
+            val eyebrowText = when {
+                isContinue -> "CONTINUE YOUR STORY"
+                isWatched -> "RECENTLY WATCHED"
+                else -> "FEATURED IN LIBRARY"
+            }
 
             Box(modifier = Modifier.fillMaxSize()) {
                 if (!imageUrl.isNullOrBlank()) {
@@ -409,7 +451,7 @@ private fun CrispHeroPager(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = if (isContinue) "CONTINUE YOUR STORY" else "FEATURED IN LIBRARY",
+                        text = eyebrowText,
                         style = MaterialTheme.typography.labelSmall,
                         color = PureWhite,
                         fontWeight = FontWeight.Bold,
