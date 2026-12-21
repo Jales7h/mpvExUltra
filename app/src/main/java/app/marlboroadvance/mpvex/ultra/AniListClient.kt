@@ -104,3 +104,21 @@ object AniListClient {
         }.getOrNull()
     }
 }
+internal fun resolveArtworkUrl(pathOrUrl: String?, tmdbSize: String = "w500"): String? {
+    val raw = pathOrUrl?.trim()?.takeIf { it.isNotEmpty() && it != "null" } ?: return null
+    if (raw.startsWith("http://") || raw.startsWith("https://")) {
+        return raw
+    }
+    val normalizedPath = if (raw.startsWith("/")) raw else "/$raw"
+    return "https://image.tmdb.org/t/p/$tmdbSize$normalizedPath"
+}
+internal fun isAniListMeta(meta: TmdbMeta?): Boolean = (meta?.id ?: 0) < 0
+
+internal suspend fun fetchDetailsSafely(
+    meta: TmdbMeta?,
+    tmdbFetch: suspend (Int) -> TmdbMeta?
+): TmdbMeta? {
+    if (meta == null) return null
+    if (isAniListMeta(meta)) return meta
+    return runCatching { tmdbFetch(meta.id) }.getOrNull() ?: meta
+}
