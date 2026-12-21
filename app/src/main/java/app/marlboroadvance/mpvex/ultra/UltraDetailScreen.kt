@@ -104,8 +104,8 @@ fun UltraDetailScreen(
         is UltraDetailTarget.Series -> target.group.tmdb
     }
     val overrideKey = when (target) {
-        is UltraDetailTarget.Movie -> UltraLibraryScanner.overrideKeyForMovie(target.item)
-        is UltraDetailTarget.Series -> UltraLibraryScanner.overrideKeyForSeries(target.group.key)
+        is UltraDetailTarget.Movie -> "movie:${target.item.uriString}"
+        is UltraDetailTarget.Series -> "tv:${target.group.key}"
     }
 
     val initialTitle = when (target) {
@@ -606,7 +606,6 @@ fun UltraDetailScreen(
             }
         }
 
-        // Top Bar: Back + Three Dots
         Row(
             modifier = Modifier
                 .fillMaxWidth()
