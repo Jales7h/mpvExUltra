@@ -4,51 +4,66 @@ import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Card
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.runtime.Composable
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
 class UltraLibraryActivity : ComponentActivity() {
 
+    private lateinit var prefsStore: UltraPrefsStore
     private var libraryState by mutableStateOf(UltraLibraryState(isLoading = true))
-    private var selectedSeries by mutableStateOf<SeriesGroup?>(null)
+    private var activeDetail by mutableStateOf<UltraDetailTarget?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        prefsStore = UltraPrefsStore(this)
+
+        val amoledScheme = darkColorScheme(
+            background = Color(0xFF000000),
+            surface = Color(0xFF000000),
+            surfaceVariant = Color(0xFF16161B),
+            primary = Color(0xFF26C6DA),
+            onPrimary = Color(0xFF000000),
+            onBackground = Color(0xFFF5F5F7),
+            onSurface = Color(0xFFF5F5F7)
+        )
 
         setContent {
-            MaterialTheme {
+            MaterialTheme(colorScheme = amoledScheme) {
                 val scope = rememberCoroutineScope()
-                val currentSeries = selectedSeries
+                val currentDetail = activeDetail
 
-                if (currentSeries != null) {
-                    UltraSeriesEpisodesScreen(
-                        group = currentSeries,
-                        onBack = { selectedSeries = null },
-                        onPlayMedia = { item -> launchMpvPlayer(item) }
+                if (currentDetail != null) {
+                    UltraDetailScreen(
+                        target = currentDetail,
+                        onBack = { activeDetail = null },
+                        onPlayMedia = { item -> launchMpvPlayer(item) },
+                        onToggleWatched = { uriString, watched ->
+                            prefsStore.markCompleted(uriString, watched)
+                            scope.launch { refreshLibrary(enrichWithTmdb = false) }
+                        },
+                        onResetProgress = { uriString ->
+                            prefsStore.resetProgress(uriString)
+                            scope.launch { refreshLibrary(enrichWithTmdb = false) }
+                        },
+                        onApplyManualOverride = { overrideKey, meta ->
+                            prefsStore.saveManualOverride(overrideKey, meta)
+                            scope.launch { refreshLibrary(enrichWithTmdb = false) }
+                        },
+                        onClearManualOverride = { overrideKey ->
+                            prefsStore.clearManualOverride(overrideKey)
+                            scope.launch { refreshLibrary(enrichWithTmdb = true) }
+                        },
+                        onOpenInFileExplorer = { item -> openInFileExplorer(item) }
                     )
                 } else {
                     UltraLibraryScreen(
@@ -57,7 +72,12 @@ class UltraLibraryActivity : ComponentActivity() {
                             scope.launch { refreshLibrary(enrichWithTmdb = true) }
                         },
                         onPlayMedia = { item -> launchMpvPlayer(item) },
-                        onOpenSeries = { group -> selectedSeries = group }
+                        onOpenMovieDetail = { movie ->
+                            activeDetail = UltraDetailTarget.Movie(movie)
+                        },
+                        onOpenSeriesDetail = { group ->
+                            activeDetail = UltraDetailTarget.Series(group)
+                        }
                     )
                 }
             }
@@ -70,13 +90,40 @@ class UltraLibraryActivity : ComponentActivity() {
 
     private suspend fun refreshLibrary(enrichWithTmdb: Boolean) {
         libraryState = libraryState.copy(isLoading = true, errorMessage = null)
-        libraryState = UltraLibraryScanner.scanLibrary(
+        val scanned = UltraLibraryScanner.scanLibrary(
             context = this,
             enrichWithTmdb = enrichWithTmdb
         )
+        libraryState = scanned
+
+        // Keep open detail target synchronized with fresh progress/overrides
+        activeDetail = when (val current = activeDetail) {
+            is UltraDetailTarget.Movie -> {
+                scanned.movies.firstOrNull { it.uriString == current.item.uriString }
+                    ?.let { UltraDetailTarget.Movie(it) }
+                    ?: current
+            }
+
+            is UltraDetailTarget.Series -> {
+                scanned.series.firstOrNull { it.key == current.group.key }
+                    ?.let { UltraDetailTarget.Series(it) }
+                    ?: current
+            }
+
+            null -> null
+        }
     }
 
     private fun launchMpvPlayer(item: MediaItem) {
+        val currentProgress = prefsStore.getProgress(item.uriString)
+        val resumePos = currentProgress?.takeIf { it.isInProgress }?.positionMs ?: 0L
+        prefsStore.saveProgress(
+            uriString = item.uriString,
+            positionMs = resumePos,
+            durationMs = item.durationMs.coerceAtLeast(currentProgress?.durationMs ?: 0L),
+            completed = currentProgress?.completed == true
+        )
+
         val uri = Uri.parse(item.uriString)
 
         val directIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -97,53 +144,17 @@ class UltraLibraryActivity : ComponentActivity() {
         runCatching { startActivity(directIntent) }
             .onFailure { runCatching { startActivity(fallbackIntent) } }
     }
-}
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun UltraSeriesEpisodesScreen(
-    group: SeriesGroup,
-    onBack: () -> Unit,
-    onPlayMedia: (MediaItem) -> Unit
-) {
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(group.title) },
-                navigationIcon = {
-                    TextButton(onClick = onBack) {
-                        Text("Back")
-                    }
-                }
-            )
+    private fun openInFileExplorer(item: MediaItem) {
+        val uri = Uri.parse(item.uriString)
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "video/*")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(group.episodes, key = { it.id }) { ep ->
-                val seasonTag = ep.seasonNumber?.let { "S${it.toString().padStart(2, '0')}" } ?: ""
-                val episodeTag = ep.episodeNumber?.let { "E${it.toString().padStart(2, '0')}" } ?: ""
-                val tag = seasonTag + episodeTag
-                val titleText = if (tag.isNotBlank()) "$tag • ${ep.displayTitle}" else ep.displayTitle
-
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onPlayMedia(ep) }
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text(
-                            text = titleText,
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                    }
-                }
+        val chooser = Intent.createChooser(viewIntent, "Open in file explorer")
+        runCatching { startActivity(chooser) }
+            .onFailure {
+                Toast.makeText(this, "No file explorer available", Toast.LENGTH_SHORT).show()
             }
-        }
     }
 }
