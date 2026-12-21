@@ -16,6 +16,8 @@ android {
 
   defaultConfig {
     applicationId = "app.marlboroadvance.mpvex"
+    applicationIdSuffix = ".ultra"
+    resValue("string", "app_name", "mpvExUltra")
     minSdk = 26
     targetSdk = 36
     versionCode = 131
