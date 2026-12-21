@@ -19,6 +19,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.lang.reflect.Method
 
 class UltraLibraryActivity : ComponentActivity() {
 
@@ -32,20 +33,24 @@ class UltraLibraryActivity : ComponentActivity() {
             var isLoading by remember { mutableStateOf(true) }
             var errorMessage by remember { mutableStateOf<String?>(null) }
             var selectedSeries by remember { mutableStateOf<SeriesGroup?>(null) }
-            var selectedTab by remember { mutableIntStateOf(0) } // 0 = Home/Movies, 1 = Series, 2 = Search
+            var selectedTab by remember { mutableIntStateOf(0) }
 
             suspend fun runScan() {
                 isLoading = true
                 errorMessage = null
                 val result = runCatching {
                     withContext(Dispatchers.IO) {
-                        scanUltraLibrary(applicationContext)
+                        invokeScannerState(applicationContext)
                     }
                 }
                 result.onSuccess { scanned ->
-                    libraryState = scanned
+                    if (scanned != null) {
+                        libraryState = scanned
+                        errorMessage = null
+                    } else {
+                        errorMessage = "Scanner method mismatch: check UltraLibraryScanner entry point"
+                    }
                     isLoading = false
-                    errorMessage = null
                 }.onFailure { err ->
                     isLoading = false
                     errorMessage = err.message ?: "Library scan failed"
@@ -56,8 +61,6 @@ class UltraLibraryActivity : ComponentActivity() {
                 runScan()
             }
 
-            // Step-by-step back:
-            // Series Detail -> Series (1) -> Home (0) -> Exit app
             BackHandler(enabled = selectedSeries != null || selectedTab != 0) {
                 when {
                     selectedSeries != null -> {
@@ -114,22 +117,17 @@ class UltraLibraryActivity : ComponentActivity() {
     }
 }
 
-private fun scanUltraLibrary(context: Context): UltraLibraryState {
+private fun invokeScannerState(context: Context): UltraLibraryState? {
     val scannerObj = UltraLibraryScanner
-    val candidateNames = listOf("scan", "scanLibrary", "scanMedia", "loadLibrary")
-    for (name in candidateNames) {
-        val method = scannerObj.javaClass.methods.firstOrNull { m ->
-            m.name == name && m.parameterTypes.size == 1 &&
-                m.parameterTypes[0].isAssignableFrom(context.javaClass)
-        }
-        if (method != null) {
-            val invoked = method.invoke(scannerObj, context)
-            if (invoked is UltraLibraryState) {
-                return invoked
-            }
-        }
-    }
-    return UltraLibraryState()
+    val methods: Array<Method> = scannerObj.javaClass.methods
+    val candidate = methods.firstOrNull { m ->
+        m.returnType == UltraLibraryState::class.java &&
+            m.parameterTypes.size == 1 &&
+            m.parameterTypes[0].isAssignableFrom(context.javaClass)
+    } ?: return null
+
+    val invoked = candidate.invoke(scannerObj, context)
+    return invoked as? UltraLibraryState
 }
 
 @Composable
