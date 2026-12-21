@@ -1,5 +1,6 @@
 package app.marlboroadvance.mpvex.ultra
 
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -56,7 +58,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -64,17 +69,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import kotlinx.coroutines.launch
 import java.util.Locale
 
 private val AmoledBlack = Color(0xFF000000)
-private val AmoledSurface = Color(0xFF0C0C0F)
-private val AmoledElevated = Color(0xFF16161B)
-private val AmoledBorder = Color(0xFF26262E)
-private val AccentCyan = Color(0xFF26C6DA)
-private val TextPrimary = Color(0xFFF5F5F7)
-private val TextMuted = Color(0xFF9E9EA8)
+private val GlassSurface = Color(0xFF14141A).copy(alpha = 0.76f)
+private val GlassElevated = Color(0xFF1C1C24).copy(alpha = 0.88f)
+private val GlassBorder = Color.White.copy(alpha = 0.16f)
+private val AccentCyan = Color(0xFF26D0E8)
+private val TextPrimary = Color(0xFFF6F6F9)
+private val TextMuted = Color(0xFF9E9EA9)
 
 sealed interface UltraDetailTarget {
     data class Movie(val item: MediaItem) : UltraDetailTarget
@@ -99,18 +105,21 @@ fun UltraDetailScreen(
         is UltraDetailTarget.Movie -> MediaKind.MOVIE
         is UltraDetailTarget.Series -> MediaKind.SERIES_EPISODE
     }
-    val tmdbMeta = when (target) {
+    val initialMeta = when (target) {
         is UltraDetailTarget.Movie -> target.item.tmdb
         is UltraDetailTarget.Series -> target.group.tmdb
     }
+    var overrideMeta by remember(target) { mutableStateOf<TmdbMeta?>(null) }
+    val tmdbMeta = overrideMeta ?: initialMeta
+
     val overrideKey = when (target) {
         is UltraDetailTarget.Movie -> "movie:${target.item.uriString}"
         is UltraDetailTarget.Series -> "tv:${target.group.key}"
     }
 
-    val initialTitle = when (target) {
-        is UltraDetailTarget.Movie -> target.item.tmdb?.title ?: target.item.displayTitle
-        is UltraDetailTarget.Series -> target.group.tmdb?.title ?: target.group.title
+    val baseTitle = when (target) {
+        is UltraDetailTarget.Movie -> tmdbMeta?.title ?: target.item.displayTitle
+        is UltraDetailTarget.Series -> tmdbMeta?.title ?: target.group.title
     }
 
     val episodes = when (target) {
@@ -180,9 +189,13 @@ fun UltraDetailScreen(
         seasonEpisodes.firstOrNull { it.seasonNumber == sNum && it.episodeNumber == epNum }
     }
 
-    val backdropUrl = activeEpisodeMeta?.stillPath
+    // Separate widescreen hero backdrop vs vertical 2:3 poster card
+    val heroBackdropUrl = activeEpisodeMeta?.stillPath
         ?: tmdbMeta?.backdropPath
         ?: tmdbMeta?.posterPath
+
+    val cardPosterUrl = tmdbMeta?.posterPath
+        ?: tmdbMeta?.backdropPath
 
     val isWatched = activePlayItem?.progress?.completed == true
 
@@ -198,9 +211,12 @@ fun UltraDetailScreen(
         ?: details?.runtimeMinutes
         ?: activePlayItem?.durationMs?.takeIf { it > 0L }?.let { (it / 60_000L).toInt() }
 
-    val dateLabel = activeEpisodeMeta?.airDate
-        ?: details?.releaseDate
-        ?: tmdbMeta?.year
+    val yearText = (activeEpisodeMeta?.airDate ?: details?.releaseDate ?: tmdbMeta?.year)
+        ?.take(4)
+        ?.takeIf { it.length == 4 }
+
+    val kindLabel = if (target is UltraDetailTarget.Series) "Series" else "Movie"
+    val subMetaLine = listOfNotNull(yearText, kindLabel).joinToString("  •  ")
 
     Box(
         modifier = Modifier
@@ -209,18 +225,19 @@ fun UltraDetailScreen(
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 32.dp)
+            contentPadding = PaddingValues(bottom = 36.dp)
         ) {
+            // 1. Widescreen Backdrop Hero with deep AMOLED bottom dissolve
             item {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(330.dp)
+                        .height(340.dp)
                 ) {
-                    if (!backdropUrl.isNullOrBlank()) {
+                    if (!heroBackdropUrl.isNullOrBlank()) {
                         AsyncImage(
-                            model = backdropUrl,
-                            contentDescription = initialTitle,
+                            model = heroBackdropUrl,
+                            contentDescription = baseTitle,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
@@ -228,21 +245,20 @@ fun UltraDetailScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(AmoledElevated)
+                                .background(GlassElevated)
                         )
                     }
 
+                    // Top vignette + smooth AMOLED black fade at bottom
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
-                                    colors = listOf(
-                                        AmoledBlack.copy(alpha = 0.55f),
-                                        Color.Transparent,
-                                        AmoledBlack.copy(alpha = 0.78f),
-                                        AmoledBlack
-                                    )
+                                    0.0f to AmoledBlack.copy(alpha = 0.45f),
+                                    0.35f to Color.Transparent,
+                                    0.72f to AmoledBlack.copy(alpha = 0.78f),
+                                    1.0f to AmoledBlack
                                 )
                             )
                     )
@@ -251,97 +267,243 @@ fun UltraDetailScreen(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                            .padding(horizontal = 18.dp, vertical = 10.dp)
                     ) {
-                        if (target is UltraDetailTarget.Series && activePlayItem != null) {
+                        val eyebrow = if (target is UltraDetailTarget.Series && activePlayItem != null) {
                             val sNum = activePlayItem.seasonNumber ?: selectedSeasonNumber
                             val eNum = activePlayItem.episodeNumber
-                            val badge = if (eNum != null) "SEASON $sNum  EPISODE $eNum" else "SEASON $sNum"
-                            Text(
-                                text = badge,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = AccentCyan,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            if (eNum != null) "SEASON $sNum  •  EPISODE $eNum" else "FROM YOUR LIBRARY"
+                        } else {
+                            "FROM YOUR LIBRARY"
+                        }
+
+                        Text(
+                            text = eyebrow,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AccentCyan,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.4.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = baseTitle,
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = (-0.4).sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (subMetaLine.isNotBlank()) {
                             Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = subMetaLine,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. Glowing 2:3 Poster Card + Side Title / Metadata Column
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Poster with ambient blurred backlight glow
+                    Box(
+                        modifier = Modifier.width(104.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!cardPosterUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = cardPosterUrl,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(2f / 3f)
+                                    .scale(1.16f)
+                                    .offset(y = 4.dp)
+                                    .alpha(0.62f)
+                                    .then(
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                            Modifier.blur(24.dp)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(2f / 3f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(GlassElevated)
+                                .border(1.dp, GlassBorder, RoundedCornerShape(14.dp))
+                        ) {
+                            if (!cardPosterUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = cardPosterUrl,
+                                    contentDescription = baseTitle,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val displayHeading = if (target is UltraDetailTarget.Series && activeEpisodeMeta != null) {
+                            activeEpisodeMeta.name
+                        } else {
+                            baseTitle
                         }
                         Text(
-                            text = activeEpisodeMeta?.name?.takeIf { target is UltraDetailTarget.Series } ?: initialTitle,
-                            style = MaterialTheme.typography.headlineSmall,
+                            text = displayHeading,
+                            style = MaterialTheme.typography.titleLarge,
                             color = TextPrimary,
                             fontWeight = FontWeight.Bold,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
-                    }
-                }
-            }
-
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val resumeMs = activePlayItem?.progress?.takeIf { it.isInProgress }?.positionMs ?: 0L
-                    val playLabel = if (resumeMs > 0L) {
-                        "Resume (${formatDurationShort(resumeMs)})"
-                    } else {
-                        "Play"
-                    }
-
-                    Button(
-                        onClick = { activePlayItem?.let(onPlayMedia) },
-                        enabled = activePlayItem != null,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(50.dp),
-                        shape = RoundedCornerShape(25.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = AccentCyan,
-                            contentColor = AmoledBlack
-                        )
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(text = playLabel, fontWeight = FontWeight.SemiBold)
-                    }
-
-                    Surface(
-                        onClick = {
-                            activePlayItem?.let { item ->
-                                onToggleWatched(item.uriString, !isWatched)
-                            }
-                        },
-                        enabled = activePlayItem != null,
-                        shape = CircleShape,
-                        color = if (isWatched) AccentCyan.copy(alpha = 0.22f) else AmoledElevated,
-                        modifier = Modifier
-                            .size(50.dp)
-                            .border(1.dp, AmoledBorder, CircleShape)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (isWatched) Icons.Filled.Visibility else Icons.Outlined.VisibilityOff,
-                                contentDescription = if (isWatched) "Watched" else "Mark watched",
-                                tint = if (isWatched) AccentCyan else TextPrimary
+                        if (subMetaLine.isNotBlank()) {
+                            Text(
+                                text = subMetaLine,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextMuted
                             )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (runtimeMinutes != null && runtimeMinutes > 0) {
+                                MetaPill("${runtimeMinutes}m")
+                            }
+                            if (ratingValue != null && ratingValue > 0.0) {
+                                MetaPill(String.format(Locale.US, "★ %.1f", ratingValue))
+                            }
                         }
                     }
                 }
             }
 
+            // 3. Synopsis Block
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = summaryText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextPrimary.copy(alpha = 0.88f),
+                        lineHeight = 21.sp,
+                        maxLines = if (summaryExpanded) Int.MAX_VALUE else 4,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.clickable { summaryExpanded = !summaryExpanded }
+                    )
+                    if (summaryText.length > 150) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = if (summaryExpanded) "Show less" else "Read more",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = AccentCyan,
+                            modifier = Modifier.clickable { summaryExpanded = !summaryExpanded }
+                        )
+                    }
+                }
+            }
+
+            // 4. Compact Pill CTA Row + Watch Progress Status
+            item {
+                val resumeMs = activePlayItem?.progress?.takeIf { it.isInProgress }?.positionMs ?: 0L
+                val isInProgress = resumeMs > 0L
+                val playLabel = if (isInProgress) "Resume" else "Play"
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = { activePlayItem?.let(onPlayMedia) },
+                            enabled = activePlayItem != null,
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AccentCyan,
+                                contentColor = AmoledBlack
+                            )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(text = playLabel, fontWeight = FontWeight.Bold)
+                        }
+
+                        Surface(
+                            onClick = {
+                                activePlayItem?.let { item ->
+                                    onToggleWatched(item.uriString, !isWatched)
+                                }
+                            },
+                            enabled = activePlayItem != null,
+                            shape = CircleShape,
+                            color = if (isWatched) AccentCyan.copy(alpha = 0.22f) else GlassElevated,
+                            modifier = Modifier
+                                .size(46.dp)
+                                .border(1.dp, GlassBorder, CircleShape)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isWatched) Icons.Filled.Visibility else Icons.Outlined.VisibilityOff,
+                                    contentDescription = if (isWatched) "Watched" else "Mark watched",
+                                    tint = if (isWatched) AccentCyan else TextPrimary
+                                )
+                            }
+                        }
+                    }
+
+                    val statusText = when {
+                        isWatched -> "Watched"
+                        isInProgress -> "Continue watching  •  ${formatDurationShort(resumeMs)}"
+                        else -> "Ready to play"
+                    }
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted
+                    )
+                }
+            }
+
+            // 5. Genre Pills
             val genres = details?.genres.orEmpty()
             if (genres.isNotEmpty()) {
                 item {
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        contentPadding = PaddingValues(horizontal = 18.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.padding(vertical = 4.dp)
                     ) {
@@ -349,14 +511,15 @@ fun UltraDetailScreen(
                             FilterChip(
                                 selected = false,
                                 onClick = {},
-                                label = { Text(genre, color = TextPrimary) },
+                                shape = RoundedCornerShape(999.dp),
+                                label = { Text(genre, color = TextPrimary, style = MaterialTheme.typography.labelMedium) },
                                 colors = FilterChipDefaults.filterChipColors(
-                                    containerColor = AmoledSurface
+                                    containerColor = GlassSurface
                                 ),
                                 border = FilterChipDefaults.filterChipBorder(
                                     enabled = true,
                                     selected = false,
-                                    borderColor = AmoledBorder
+                                    borderColor = GlassBorder
                                 )
                             )
                         }
@@ -364,77 +527,21 @@ fun UltraDetailScreen(
                 }
             }
 
-            item {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = AmoledSurface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                        .border(1.dp, AmoledBorder, RoundedCornerShape(18.dp))
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = "Summary",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextPrimary,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (!dateLabel.isNullOrBlank()) MetaPill(dateLabel)
-                            if (runtimeMinutes != null && runtimeMinutes > 0) MetaPill("${runtimeMinutes}min")
-                            if (ratingValue != null) {
-                                MetaPill(String.format(Locale.US, "★ %.2f/10", ratingValue))
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        Text(
-                            text = summaryText,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = TextPrimary.copy(alpha = 0.88f),
-                            maxLines = if (summaryExpanded) Int.MAX_VALUE else 3,
-                            overflow = TextOverflow.Ellipsis
-                        )
-
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.End)
-                                .clickable { summaryExpanded = !summaryExpanded }
-                                .padding(vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = if (summaryExpanded) "Show less" else "Read more",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = AccentCyan
-                            )
-                        }
-                    }
-                }
-            }
-
+            // 6. Series Seasons & Episodes Rails
             if (target is UltraDetailTarget.Series) {
                 val seasons = details?.seasons.orEmpty()
                 if (seasons.isNotEmpty()) {
                     item {
                         SectionTitle("Seasons")
                         LazyRow(
-                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            contentPadding = PaddingValues(horizontal = 18.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             items(seasons, key = { it.seasonNumber }) { season ->
                                 val isSelected = season.seasonNumber == selectedSeasonNumber
                                 Column(
                                     modifier = Modifier
-                                        .width(118.dp)
+                                        .width(114.dp)
                                         .clickable { selectedSeasonNumber = season.seasonNumber }
                                 ) {
                                     Box(
@@ -442,10 +549,10 @@ fun UltraDetailScreen(
                                             .fillMaxWidth()
                                             .aspectRatio(2f / 3f)
                                             .clip(RoundedCornerShape(14.dp))
-                                            .background(AmoledElevated)
+                                            .background(GlassElevated)
                                             .border(
                                                 width = if (isSelected) 2.dp else 1.dp,
-                                                color = if (isSelected) AccentCyan else AmoledBorder,
+                                                color = if (isSelected) AccentCyan else GlassBorder,
                                                 shape = RoundedCornerShape(14.dp)
                                             )
                                     ) {
@@ -461,14 +568,15 @@ fun UltraDetailScreen(
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Text(
                                         text = season.name,
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = if (isSelected) AccentCyan else TextPrimary,
+                                        fontWeight = FontWeight.Medium,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
                                         text = "${season.episodeCount} episodes",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = MaterialTheme.typography.labelSmall,
                                         color = TextMuted
                                     )
                                 }
@@ -481,7 +589,7 @@ fun UltraDetailScreen(
                     item {
                         SectionTitle("Episodes")
                         LazyRow(
-                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            contentPadding = PaddingValues(horizontal = 18.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             items(episodes, key = { it.id }) { ep ->
@@ -507,10 +615,10 @@ fun UltraDetailScreen(
                                             .fillMaxWidth()
                                             .aspectRatio(16f / 9f)
                                             .clip(RoundedCornerShape(14.dp))
-                                            .background(AmoledElevated)
+                                            .background(GlassElevated)
                                             .border(
                                                 width = if (isCurrent) 2.dp else 1.dp,
-                                                color = if (isCurrent) AccentCyan else AmoledBorder,
+                                                color = if (isCurrent) AccentCyan else GlassBorder,
                                                 shape = RoundedCornerShape(14.dp)
                                             )
                                     ) {
@@ -526,7 +634,7 @@ fun UltraDetailScreen(
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Text(
                                         text = "$epLabel$epTitle",
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = if (isCurrent) AccentCyan else TextPrimary,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
@@ -538,25 +646,26 @@ fun UltraDetailScreen(
                 }
             }
 
+            // 7. Cast / Production Rail
             val cast = details?.cast.orEmpty()
             if (cast.isNotEmpty()) {
                 item {
                     SectionTitle("Production")
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        contentPadding = PaddingValues(horizontal = 18.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         items(cast, key = { it.id }) { member ->
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier.width(104.dp)
+                                modifier = Modifier.width(98.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(92.dp)
+                                        .size(86.dp)
                                         .clip(CircleShape)
-                                        .background(AmoledElevated)
-                                        .border(1.dp, AmoledBorder, CircleShape)
+                                        .background(GlassElevated)
+                                        .border(1.dp, GlassBorder, CircleShape)
                                 ) {
                                     if (!member.profilePath.isNullOrBlank()) {
                                         AsyncImage(
@@ -570,8 +679,9 @@ fun UltraDetailScreen(
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
                                     text = member.name,
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = TextPrimary,
+                                    fontWeight = FontWeight.Medium,
                                     textAlign = TextAlign.Center,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
@@ -579,7 +689,7 @@ fun UltraDetailScreen(
                                 if (member.character.isNotBlank()) {
                                     Text(
                                         text = member.character,
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = MaterialTheme.typography.labelSmall,
                                         color = TextMuted,
                                         textAlign = TextAlign.Center,
                                         maxLines = 2,
@@ -600,32 +710,44 @@ fun UltraDetailScreen(
                             .padding(20.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator(color = AccentCyan)
+                        CircularProgressIndicator(color = AccentCyan, strokeWidth = 2.dp)
                     }
                 }
             }
         }
 
+        // Top Overlay Controls: Outlined Pill Back + Glass Three-Dots
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(
+            Surface(
                 onClick = onBack,
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(AmoledBlack.copy(alpha = 0.65f))
+                shape = CircleShape,
+                color = AmoledBlack.copy(alpha = 0.55f),
+                modifier = Modifier.border(1.dp, GlassBorder, CircleShape)
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = TextPrimary
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = TextPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Back",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = TextPrimary
+                    )
+                }
             }
 
             Box {
@@ -634,7 +756,8 @@ fun UltraDetailScreen(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
-                        .background(AmoledBlack.copy(alpha = 0.65f))
+                        .background(AmoledBlack.copy(alpha = 0.55f))
+                        .border(1.dp, GlassBorder, CircleShape)
                 ) {
                     Icon(
                         imageVector = Icons.Filled.MoreVert,
@@ -646,7 +769,7 @@ fun UltraDetailScreen(
                 DropdownMenu(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
-                    containerColor = AmoledElevated
+                    containerColor = GlassElevated
                 ) {
                     DropdownMenuItem(
                         text = { Text("More information", color = TextPrimary) },
@@ -684,11 +807,11 @@ fun UltraDetailScreen(
     if (showMoreInfoDialog) {
         AlertDialog(
             onDismissRequest = { showMoreInfoDialog = false },
-            containerColor = AmoledElevated,
+            containerColor = GlassElevated,
             title = { Text("More information", color = TextPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Title: $initialTitle", color = TextPrimary)
+                    Text("Title: $baseTitle", color = TextPrimary)
                     activePlayItem?.let { item ->
                         Text("File: ${item.fileName}", color = TextMuted)
                         Text("Size: ${formatBytes(item.sizeBytes)}", color = TextMuted)
@@ -709,12 +832,14 @@ fun UltraDetailScreen(
 
     if (showSelectDataSheet) {
         SelectTmdbDataSheet(
-            initialQuery = initialTitle,
+            initialQuery = baseTitle,
             kind = kind,
             hasManualOverride = tmdbMeta?.isManualOverride == true,
             onDismiss = { showSelectDataSheet = false },
             onSelectCandidate = { candidate ->
-                onApplyManualOverride(overrideKey, candidate.copy(isManualOverride = true))
+                val applied = candidate.copy(isManualOverride = true)
+                overrideMeta = applied
+                onApplyManualOverride(overrideKey, applied)
                 showSelectDataSheet = false
                 scope.launch {
                     isLoadingDetails = true
@@ -723,6 +848,7 @@ fun UltraDetailScreen(
                 }
             },
             onClearOverride = {
+                overrideMeta = null
                 onClearManualOverride(overrideKey)
                 showSelectDataSheet = false
             }
@@ -755,7 +881,7 @@ private fun SelectTmdbDataSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = AmoledSurface
+        containerColor = Color(0xFF0E0E12)
     ) {
         Column(
             modifier = Modifier
@@ -798,13 +924,13 @@ private fun SelectTmdbDataSheet(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = AmoledBlack)
                 ) {
-                    Text("Find")
+                    Text("Find", fontWeight = FontWeight.Bold)
                 }
             }
 
             if (isSearching) {
                 Box(modifier = Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = AccentCyan)
+                    CircularProgressIndicator(color = AccentCyan, strokeWidth = 2.dp)
                 }
             } else {
                 LazyColumn(
@@ -816,7 +942,7 @@ private fun SelectTmdbDataSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(AmoledElevated)
+                                .background(GlassElevated)
                                 .clickable { onSelectCandidate(candidate) }
                                 .padding(10.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -859,7 +985,7 @@ private fun SelectTmdbDataSheet(
                     }
                 }
             }
-            HorizontalDivider(color = AmoledBorder)
+            HorizontalDivider(color = GlassBorder)
         }
     }
 }
@@ -870,22 +996,23 @@ private fun SectionTitle(title: String) {
         text = title,
         style = MaterialTheme.typography.titleLarge,
         color = TextPrimary,
-        fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 10.dp)
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 10.dp)
     )
 }
 
 @Composable
 private fun MetaPill(text: String) {
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = AmoledElevated
+        shape = RoundedCornerShape(999.dp),
+        color = GlassSurface,
+        modifier = Modifier.border(1.dp, GlassBorder, RoundedCornerShape(999.dp))
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelSmall,
             color = TextPrimary,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
         )
     }
 }
