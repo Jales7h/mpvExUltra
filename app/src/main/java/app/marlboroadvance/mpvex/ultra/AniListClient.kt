@@ -10,7 +10,7 @@ import java.net.URL
 object AniListClient {
 
     private const val ENDPOINT = "https://graphql.anilist.co"
-    private const val QUERY = """
+    private val QUERY = """
         query (${'$'}search: String) {
           Media(search: ${'$'}search, type: ANIME, sort: SEARCH_MATCH) {
             id
@@ -89,7 +89,7 @@ object AniListClient {
                 val year = media.optInt("seasonYear", -1).takeIf { it > 0 }?.toString()
 
                 TmdbMeta(
-                    id = -aniId, // Negative ID prevents TMDB ID collision
+                    id = -aniId,
                     title = title,
                     posterPath = posterUrl,
                     backdropPath = bannerUrl,
@@ -104,6 +104,7 @@ object AniListClient {
         }.getOrNull()
     }
 }
+
 internal fun resolveArtworkUrl(pathOrUrl: String?, tmdbSize: String = "w500"): String? {
     val raw = pathOrUrl?.trim()?.takeIf { it.isNotEmpty() && it != "null" } ?: return null
     if (raw.startsWith("http://") || raw.startsWith("https://")) {
@@ -112,6 +113,7 @@ internal fun resolveArtworkUrl(pathOrUrl: String?, tmdbSize: String = "w500"): S
     val normalizedPath = if (raw.startsWith("/")) raw else "/$raw"
     return "https://image.tmdb.org/t/p/$tmdbSize$normalizedPath"
 }
+
 internal fun isAniListMeta(meta: TmdbMeta?): Boolean = (meta?.id ?: 0) < 0
 
 internal suspend fun fetchDetailsSafely(
