@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -248,7 +249,7 @@ private fun HomeTabContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 7.dp),
+                        .padding(horizontal = 18.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     for (group in row) {
@@ -260,10 +261,12 @@ private fun HomeTabContent(
                             .maxOrNull() ?: 0f
                         GlassPosterCard(
                             title = group.tmdb?.title ?: group.title,
+                            year = group.tmdb?.year,
                             posterUrl = poster,
                             progressFraction = groupProgress,
                             modifier = Modifier.weight(1f),
-                            onClick = { onOpenSeriesDetail(group) }
+                            onClick = { onOpenSeriesDetail(group) },
+                            onMenuClick = { onOpenSeriesDetail(group) }
                         )
                     }
                     repeat(GRID_COLUMNS - row.size) {
@@ -282,17 +285,19 @@ private fun HomeTabContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 7.dp),
+                        .padding(horizontal = 18.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     for (movie in row) {
                         val poster = movie.tmdb?.posterPath ?: movie.tmdb?.backdropPath
                         GlassPosterCard(
                             title = movie.tmdb?.title ?: movie.displayTitle,
+                            year = movie.tmdb?.year,
                             posterUrl = poster,
                             progressFraction = movie.progress?.progressFraction ?: 0f,
                             modifier = Modifier.weight(1f),
-                            onClick = { onOpenMovieDetail(movie) }
+                            onClick = { onOpenMovieDetail(movie) },
+                            onMenuClick = { onOpenMovieDetail(movie) }
                         )
                     }
                     repeat(GRID_COLUMNS - row.size) {
@@ -382,7 +387,6 @@ private fun CrispHeroPager(
                     )
                 }
 
-                // Clean AMOLED vignette: sharp artwork in center, pure black fade at bottom
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -575,10 +579,12 @@ private fun ContinueWatchingGlassCard(
 @Composable
 private fun GlassPosterCard(
     title: String,
+    year: String?,
     posterUrl: String?,
     progressFraction: Float,
     modifier: Modifier = Modifier,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onMenuClick: (() -> Unit)? = null
 ) {
     Column(
         modifier = modifier.clickable(onClick = onClick)
@@ -625,15 +631,42 @@ private fun GlassPosterCard(
             )
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = title,
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.bodyMedium,
             color = TextPrimary,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 3.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = year?.takeIf { it.isNotBlank() } ?: "—",
+                style = MaterialTheme.typography.labelMedium,
+                color = TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (onMenuClick != null) {
+                Icon(
+                    imageVector = Icons.Filled.MoreVert,
+                    contentDescription = "Options",
+                    tint = TextSecondary,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onMenuClick)
+                )
+            }
+        }
     }
 }
 
@@ -727,10 +760,12 @@ private fun SearchTabContent(
                             .maxOrNull() ?: 0f
                         GlassPosterCard(
                             title = group.tmdb?.title ?: group.title,
+                            year = group.tmdb?.year,
                             posterUrl = poster,
                             progressFraction = groupProgress,
                             modifier = Modifier.weight(1f),
-                            onClick = { onOpenSeriesDetail(group) }
+                            onClick = { onOpenSeriesDetail(group) },
+                            onMenuClick = { onOpenSeriesDetail(group) }
                         )
                     }
                     repeat(GRID_COLUMNS - row.size) {
@@ -762,10 +797,12 @@ private fun SearchTabContent(
                         val poster = movie.tmdb?.posterPath ?: movie.tmdb?.backdropPath
                         GlassPosterCard(
                             title = movie.tmdb?.title ?: movie.displayTitle,
+                            year = movie.tmdb?.year,
                             posterUrl = poster,
                             progressFraction = movie.progress?.progressFraction ?: 0f,
                             modifier = Modifier.weight(1f),
-                            onClick = { onOpenMovieDetail(movie) }
+                            onClick = { onOpenMovieDetail(movie) },
+                            onMenuClick = { onOpenMovieDetail(movie) }
                         )
                     }
                     repeat(GRID_COLUMNS - row.size) {
