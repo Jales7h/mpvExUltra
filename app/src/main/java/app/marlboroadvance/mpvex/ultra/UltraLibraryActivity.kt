@@ -1,7 +1,6 @@
 package app.marlboroadvance.mpvex.ultra
 
 import android.Manifest
-import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -23,10 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.lang.reflect.Modifier
 
 class UltraLibraryActivity : ComponentActivity() {
 
@@ -45,56 +41,57 @@ class UltraLibraryActivity : ComponentActivity() {
 
         setContent {
             val scope = rememberCoroutineScope()
-            var libraryState by remember { mutableStateOf(UltraLibraryState()) }
-            var isLoading by remember { mutableStateOf(true) }
-            var errorMessage by remember { mutableStateOf<String?>(null) }
+            var libraryState by remember { mutableStateOf(UltraLibraryState(isLoading = true)) }
             var selectedSeries by remember { mutableStateOf<SeriesGroup?>(null) }
-            var selectedTab by remember { mutableIntStateOf(0) } // 0 = Home/Movies, 1 = Series, 2 = Search
+            var selectedTab by remember { mutableIntStateOf(0) } // 0 = Movies/Home, 1 = Series, 2 = Search
             var permissionDenied by remember { mutableStateOf(false) }
 
             suspend fun runScan(requestIfMissing: Boolean = true) {
                 if (!hasMediaReadPermission()) {
                     if (requestIfMissing) {
-                        isLoading = true
+                        libraryState = libraryState.copy(isLoading = true, errorMessage = null)
                         requestMediaPermissions { granted ->
                             if (granted) {
                                 permissionDenied = false
                                 scope.launch { runScan(requestIfMissing = false) }
                             } else {
                                 permissionDenied = true
-                                isLoading = false
-                                errorMessage = "Storage/video permission required to scan library."
+                                libraryState = libraryState.copy(
+                                    isLoading = false,
+                                    errorMessage = "Storage/video permission required to scan library."
+                                )
                             }
                         }
                     } else {
                         permissionDenied = true
-                        isLoading = false
-                        errorMessage = "Storage/video permission required to scan library."
+                        libraryState = libraryState.copy(
+                            isLoading = false,
+                            errorMessage = "Storage/video permission required to scan library."
+                        )
                     }
                     return
                 }
 
                 permissionDenied = false
-                isLoading = true
-                errorMessage = null
+                libraryState = libraryState.copy(isLoading = true, errorMessage = null)
 
                 val result = runCatching {
-                    withContext(Dispatchers.IO) {
-                        scanLibraryWithAdapter(applicationContext)
-                    }
+                    UltraLibraryScanner.scanLibrary(
+                        context = applicationContext,
+                        enrichWithTmdb = true,
+                        maxTmdbLookups = 50,
+                        hideNonMediaClips = true,
+                        requireMetadata = true
+                    )
                 }
 
                 result.onSuccess { scanned ->
-                    if (scanned != null) {
-                        libraryState = scanned
-                        errorMessage = null
-                    } else {
-                        errorMessage = "Could not match UltraLibraryScanner entry point."
-                    }
-                    isLoading = false
+                    libraryState = scanned.copy(isLoading = false)
                 }.onFailure { err ->
-                    isLoading = false
-                    errorMessage = err.message ?: "Library scan failed."
+                    libraryState = libraryState.copy(
+                        isLoading = false,
+                        errorMessage = err.message ?: "Library scan failed."
+                    )
                 }
             }
 
@@ -103,7 +100,7 @@ class UltraLibraryActivity : ComponentActivity() {
             }
 
             // Hierarchical back flow:
-            // Detail -> Series (1) -> Home/Movies (0) -> Exit app
+            // Series Detail -> Series (1) -> Home/Movies (0) -> Exit app
             BackHandler(enabled = selectedSeries != null || selectedTab != 0) {
                 when {
                     selectedSeries != null -> {
@@ -117,8 +114,6 @@ class UltraLibraryActivity : ComponentActivity() {
 
             UltraLibraryHost(
                 state = libraryState,
-                isLoading = isLoading,
-                errorMessage = errorMessage,
                 permissionDenied = permissionDenied,
                 selectedSeries = selectedSeries,
                 selectedTab = selectedTab,
@@ -196,24 +191,9 @@ class UltraLibraryActivity : ComponentActivity() {
     }
 }
 
-private fun scanLibraryWithAdapter(context: Context): UltraLibraryState? {
-    val scanner = UltraLibraryScanner
-    val methods = scanner.javaClass.methods
-    val candidate = methods.firstOrNull { m ->
-        !Modifier.isPrivate(m.modifiers) &&
-            m.returnType == UltraLibraryState::class.java &&
-            m.parameterTypes.size == 1 &&
-            m.parameterTypes[0].isAssignableFrom(context.javaClass)
-    } ?: return null
-
-    return candidate.invoke(scanner, context) as? UltraLibraryState
-}
-
 @Composable
 fun UltraLibraryHost(
     state: UltraLibraryState,
-    isLoading: Boolean,
-    errorMessage: String?,
     permissionDenied: Boolean,
     selectedSeries: SeriesGroup?,
     selectedTab: Int,
@@ -232,17 +212,8 @@ fun UltraLibraryHost(
             onPlayEpisode = onPlayMedia
         )
     } else {
-        val effectiveError = if (permissionDenied) {
-            errorMessage ?: "Permission denied."
-        } else {
-            errorMessage
-        }
-        val effectiveState = state.copy(
-            isLoading = isLoading,
-            errorMessage = effectiveError
-        )
         UltraLibraryScreen(
-            state = effectiveState,
+            state = state,
             selectedTab = selectedTab,
             onSelectTab = onSelectTab,
             onPlayMedia = onPlayMedia,
