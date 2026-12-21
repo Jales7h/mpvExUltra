@@ -1,12 +1,16 @@
 package app.marlboroadvance.mpvex.ultra
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.getValue
@@ -14,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 
@@ -22,6 +27,23 @@ class UltraLibraryActivity : ComponentActivity() {
     private lateinit var prefsStore: UltraPrefsStore
     private var libraryState by mutableStateOf(UltraLibraryState(isLoading = true))
     private var activeDetail by mutableStateOf<UltraDetailTarget?>(null)
+    private var enrichEnabled by mutableStateOf(true)
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = grants.values.any { it }
+        if (!granted) {
+            Toast.makeText(
+                this,
+                "Storage permission required to scan local movies and shows",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        lifecycleScope.launch {
+            refreshLibrary(enrichWithTmdb = enrichEnabled)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,11 +78,13 @@ class UltraLibraryActivity : ComponentActivity() {
                             scope.launch { refreshLibrary(enrichWithTmdb = false) }
                         },
                         onApplyManualOverride = { overrideKey, meta ->
-                            prefsStore.saveManualOverride(overrideKey, meta)
-                            scope.launch { refreshLibrary(enrichWithTmdb = false) }
+                            val cleanMeta = meta.copy(isManualOverride = true)
+                            prefsStore.saveManualOverride(overrideKey, cleanMeta)
+                            applyOverrideToState(overrideKey, cleanMeta)
                         },
                         onClearManualOverride = { overrideKey ->
                             prefsStore.clearManualOverride(overrideKey)
+                            clearOverrideFromState(overrideKey)
                             scope.launch { refreshLibrary(enrichWithTmdb = true) }
                         },
                         onOpenInFileExplorer = { item -> openInFileExplorer(item) }
@@ -69,7 +93,7 @@ class UltraLibraryActivity : ComponentActivity() {
                     UltraLibraryScreen(
                         state = libraryState,
                         onRefresh = {
-                            scope.launch { refreshLibrary(enrichWithTmdb = true) }
+                            ensureStoragePermissionAndScan(forceTmdb = true)
                         },
                         onPlayMedia = { item -> launchMpvPlayer(item) },
                         onOpenMovieDetail = { movie ->
@@ -83,9 +107,95 @@ class UltraLibraryActivity : ComponentActivity() {
             }
         }
 
-        lifecycleScope.launch {
-            refreshLibrary(enrichWithTmdb = true)
+        ensureStoragePermissionAndScan(forceTmdb = true)
+    }
+
+    private fun ensureStoragePermissionAndScan(forceTmdb: Boolean) {
+        val required = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(Manifest.permission.READ_MEDIA_VIDEO)
+        } else {
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
+
+        val allGranted = required.all { perm ->
+            ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
+        }
+
+        if (allGranted) {
+            lifecycleScope.launch {
+                refreshLibrary(enrichWithTmdb = forceTmdb || enrichEnabled)
+            }
+        } else {
+            permissionLauncher.launch(required)
+        }
+    }
+
+    private fun applyOverrideToState(overrideKey: String, meta: TmdbMeta) {
+        val updatedMovies = libraryState.movies.map { movie ->
+            if ("movie:${movie.uriString}" == overrideKey) movie.copy(tmdb = meta) else movie
+        }
+        val updatedSeries = libraryState.series.map { group ->
+            if ("tv:${group.key}" == overrideKey) {
+                group.copy(
+                    title = meta.title,
+                    tmdb = meta,
+                    episodes = group.episodes.map { ep -> ep.copy(tmdb = meta) }
+                )
+            } else {
+                group
+            }
+        }
+        val updatedContinue = libraryState.continueWatching.map { item ->
+            if ("movie:${item.uriString}" == overrideKey) item.copy(tmdb = meta) else item
+        }
+
+        libraryState = libraryState.copy(
+            movies = updatedMovies,
+            series = updatedSeries,
+            continueWatching = updatedContinue
+        )
+
+        activeDetail = when (val current = activeDetail) {
+            is UltraDetailTarget.Movie -> {
+                if ("movie:${current.item.uriString}" == overrideKey) {
+                    UltraDetailTarget.Movie(current.item.copy(tmdb = meta))
+                } else {
+                    current
+                }
+            }
+            is UltraDetailTarget.Series -> {
+                if ("tv:${current.group.key}" == overrideKey) {
+                    UltraDetailTarget.Series(
+                        current.group.copy(
+                            title = meta.title,
+                            tmdb = meta,
+                            episodes = current.group.episodes.map { ep -> ep.copy(tmdb = meta) }
+                        )
+                    )
+                } else {
+                    current
+                }
+            }
+            null -> null
+        }
+    }
+
+    private fun clearOverrideFromState(overrideKey: String) {
+        val updatedMovies = libraryState.movies.map { movie ->
+            if ("movie:${movie.uriString}" == overrideKey && movie.tmdb?.isManualOverride == true) {
+                movie.copy(tmdb = null)
+            } else {
+                movie
+            }
+        }
+        val updatedSeries = libraryState.series.map { group ->
+            if ("tv:${group.key}" == overrideKey && group.tmdb?.isManualOverride == true) {
+                group.copy(tmdb = null)
+            } else {
+                group
+            }
+        }
+        libraryState = libraryState.copy(movies = updatedMovies, series = updatedSeries)
     }
 
     private suspend fun refreshLibrary(enrichWithTmdb: Boolean) {
@@ -96,20 +206,17 @@ class UltraLibraryActivity : ComponentActivity() {
         )
         libraryState = scanned
 
-        // Keep open detail target synchronized with fresh progress/overrides
         activeDetail = when (val current = activeDetail) {
             is UltraDetailTarget.Movie -> {
                 scanned.movies.firstOrNull { it.uriString == current.item.uriString }
                     ?.let { UltraDetailTarget.Movie(it) }
                     ?: current
             }
-
             is UltraDetailTarget.Series -> {
                 scanned.series.firstOrNull { it.key == current.group.key }
                     ?.let { UltraDetailTarget.Series(it) }
                     ?: current
             }
-
             null -> null
         }
     }
