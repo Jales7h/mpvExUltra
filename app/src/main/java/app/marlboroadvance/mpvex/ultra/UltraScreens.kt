@@ -90,12 +90,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.Coil
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -201,6 +205,142 @@ internal fun deriveUltraThemePalette(accent: Color, glowIntensity: Int): UltraTh
     )
 }
 
+internal fun buildCachedImageRequest(
+    context: Context,
+    url: String,
+    crossfade: Boolean = false
+): ImageRequest = ImageRequest.Builder(context)
+    .data(url)
+    .diskCacheKey(url)
+    .memoryCacheKey(url)
+    .placeholderMemoryCacheKey(url)
+    .diskCachePolicy(CachePolicy.ENABLED)
+    .memoryCachePolicy(CachePolicy.ENABLED)
+    .networkCachePolicy(CachePolicy.ENABLED)
+    .crossfade(crossfade)
+    .build()
+
+internal object UltraImagePrefetcher {
+    private val succeededWarmUrls = ConcurrentHashMap.newKeySet<String>()
+    private val succeededDiskUrls = ConcurrentHashMap.newKeySet<String>()
+    private val inFlightUrls = ConcurrentHashMap.newKeySet<String>()
+
+    fun clearSessionTracking() {
+        succeededWarmUrls.clear()
+        succeededDiskUrls.clear()
+        inFlightUrls.clear()
+    }
+
+    suspend fun prefetchLibrary(context: Context, state: UltraLibraryState) {
+        val appContext = context.applicationContext
+
+        // Wave 1: All w500 posters (RAM + Disk) in user-visible priority order
+        val posterUrls = buildList {
+            state.continueWatching.forEach { item ->
+                resolveArtworkUrl(item.tmdb?.posterPath ?: item.tmdb?.backdropPath, "w500")?.let { add(it) }
+            }
+            state.series.forEach { group ->
+                resolveArtworkUrl(group.tmdb?.posterPath ?: group.tmdb?.backdropPath, "w500")?.let { add(it) }
+            }
+            state.movies.forEach { movie ->
+                resolveArtworkUrl(movie.tmdb?.posterPath ?: movie.tmdb?.backdropPath, "w500")?.let { add(it) }
+            }
+        }.distinct()
+
+        prefetchUrls(
+            context = appContext,
+            urls = posterUrls,
+            maxParallel = 4,
+            warmMemory = true
+        )
+
+        // Wave 2: All w780 backdrops (Disk only to keep RAM light while Detail opens fast)
+        val backdropUrls = buildList {
+            state.continueWatching.forEach { item ->
+                resolveArtworkUrl(item.tmdb?.backdropPath ?: item.tmdb?.posterPath, "w780")?.let { add(it) }
+            }
+            state.series.forEach { group ->
+                resolveArtworkUrl(group.tmdb?.backdropPath ?: group.tmdb?.posterPath, "w780")?.let { add(it) }
+            }
+            state.movies.forEach { movie ->
+                resolveArtworkUrl(movie.tmdb?.backdropPath ?: movie.tmdb?.posterPath, "w780")?.let { add(it) }
+            }
+        }.distinct()
+
+        prefetchUrls(
+            context = appContext,
+            urls = backdropUrls,
+            maxParallel = 3,
+            warmMemory = false
+        )
+    }
+
+    suspend fun prefetchSeasonStills(context: Context, episodes: List<TmdbEpisodeMeta>) {
+        val urls = episodes.mapNotNull { resolveArtworkUrl(it.stillPath, tmdbSize = "w780") }.distinct()
+        prefetchUrls(
+            context = context.applicationContext,
+            urls = urls,
+            maxParallel = 3,
+            warmMemory = false
+        )
+    }
+
+    suspend fun prefetchUrls(
+        context: Context,
+        urls: List<String>,
+        maxParallel: Int = 4,
+        warmMemory: Boolean = true
+    ) = withContext(Dispatchers.IO) {
+        val pending = urls.distinct().filter { url ->
+            url.isNotBlank() && if (warmMemory) {
+                url !in succeededWarmUrls
+            } else {
+                url !in succeededDiskUrls
+            }
+        }
+        if (pending.isEmpty()) return@withContext
+
+        val imageLoader = Coil.imageLoader(context)
+        val semaphore = Semaphore(maxParallel.coerceIn(1, 6))
+
+        coroutineScope {
+            pending.map { url ->
+                async {
+                    if (!inFlightUrls.add(url)) return@async
+                    try {
+                        semaphore.withPermit {
+                            val request = ImageRequest.Builder(context)
+                                .data(url)
+                                .diskCacheKey(url)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .networkCachePolicy(CachePolicy.ENABLED)
+                                .apply {
+                                    if (warmMemory) {
+                                        memoryCacheKey(url)
+                                        memoryCachePolicy(CachePolicy.ENABLED)
+                                    } else {
+                                        memoryCachePolicy(CachePolicy.DISABLED)
+                                    }
+                                }
+                                .build()
+
+                            val result = runCatching { imageLoader.execute(request) }.getOrNull()
+                            if (result is SuccessResult) {
+                                succeededDiskUrls.add(url)
+                                if (warmMemory) {
+                                    succeededWarmUrls.add(url)
+                                }
+                            }
+                        }
+                    } finally {
+                        inFlightUrls.remove(url)
+                    }
+                }
+            }.awaitAll()
+        }
+    }
+}
+
 internal object HeroColorExtractor {
     private val cache = ConcurrentHashMap<String, Color>()
 
@@ -213,6 +353,10 @@ internal object HeroColorExtractor {
             runCatching {
                 val request = ImageRequest.Builder(context)
                     .data(imageUrl)
+                    .diskCacheKey(imageUrl)
+                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .memoryCachePolicy(CachePolicy.DISABLED)
+                    .networkCachePolicy(CachePolicy.ENABLED)
                     .size(64, 64)
                     .allowHardware(false)
                     .build()
@@ -387,21 +531,30 @@ fun UltraLibraryScreen(
     val extractFromBanner = adaptiveColorEnabled && accentThemeMode == "adaptive"
     val heroUrls = remember(heroItems) { heroItems.mapNotNull { it.backdropUrl }.distinct() }
 
-    // Pre-extract ALL hero banner colors in parallel right away so swipes & auto-scrolls stay smooth
+    // Download each hero banner once into RAM+Disk, then extract glow color straight from cache
     LaunchedEffect(heroUrls, extractFromBanner) {
-        if (!extractFromBanner || heroUrls.isEmpty()) return@LaunchedEffect
+        if (heroUrls.isEmpty()) return@LaunchedEffect
         coroutineScope {
-            heroUrls.forEach { url ->
-                val cached = HeroColorExtractor.getCached(url)
-                if (cached != null) {
-                    heroColors[url] = cached
-                } else {
-                    async {
-                        val extracted = HeroColorExtractor.extractGlowColor(context, url)
-                        heroColors[url] = extracted
+            val semaphore = Semaphore(3)
+            heroUrls.map { url ->
+                async(Dispatchers.IO) {
+                    semaphore.withPermit {
+                        UltraImagePrefetcher.prefetchUrls(
+                            context = context,
+                            urls = listOf(url),
+                            maxParallel = 1,
+                            warmMemory = true
+                        )
+                        if (extractFromBanner) {
+                            val cached = HeroColorExtractor.getCached(url)
+                            val color = cached ?: HeroColorExtractor.extractGlowColor(context, url)
+                            withContext(Dispatchers.Main) {
+                                heroColors[url] = color
+                            }
+                        }
                     }
                 }
-            }
+            }.awaitAll()
         }
     }
 
@@ -861,6 +1014,8 @@ private fun DynamicHeroBanner(
     onInfo: (HeroEntry) -> Unit,
     onRescan: () -> Unit
 ) {
+    val context = LocalContext.current
+
     // 10 seconds per poster with smooth 1.2s motion slide
     LaunchedEffect(entries.size) {
         if (entries.size > 1) {
@@ -917,9 +1072,10 @@ private fun DynamicHeroBanner(
         ) { page ->
             val entry = entries.getOrNull(page) ?: return@HorizontalPager
             Box(modifier = Modifier.fillMaxSize()) {
-                if (!entry.backdropUrl.isNullOrBlank()) {
+                val backdropUrl = entry.backdropUrl
+                if (!backdropUrl.isNullOrBlank()) {
                     AsyncImage(
-                        model = entry.backdropUrl,
+                        model = buildCachedImageRequest(context, backdropUrl, crossfade = false),
                         contentDescription = entry.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -1165,6 +1321,7 @@ private fun ContinueWatchingCard(
     borderColor: Color = UltraBorder,
     onClick: () -> Unit
 ) {
+    val context = LocalContext.current
     val posterUrl = resolveArtworkUrl(item.tmdb?.posterPath ?: item.tmdb?.backdropPath, "w500")
     val fraction = item.progress?.progressFraction ?: 0f
 
@@ -1179,7 +1336,7 @@ private fun ContinueWatchingCard(
     ) {
         if (!posterUrl.isNullOrBlank()) {
             AsyncImage(
-                model = posterUrl,
+                model = buildCachedImageRequest(context, posterUrl, crossfade = false),
                 contentDescription = item.tmdb?.title ?: item.displayTitle,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -1310,6 +1467,7 @@ private fun PosterCardFrame(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val cardShape = RoundedCornerShape(20.dp)
     Box(
         modifier = modifier
@@ -1321,7 +1479,7 @@ private fun PosterCardFrame(
     ) {
         if (!posterUrl.isNullOrBlank()) {
             AsyncImage(
-                model = posterUrl,
+                model = buildCachedImageRequest(context, posterUrl, crossfade = false),
                 contentDescription = title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
