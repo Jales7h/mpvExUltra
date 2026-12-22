@@ -103,14 +103,92 @@ class UltraLibraryActivity : ComponentActivity() {
             val heroSessionSeed = rememberSaveable { Random.nextLong() }
             var hasScannedOnce by remember { mutableStateOf(false) }
 
-            suspend fun runScan(requestIfMissing: Boolean = true) {
+            fun applyInstantWatchedState(uris: Set<String>, watched: Boolean) {
+                if (uris.isEmpty()) return
+                val now = System.currentTimeMillis()
+
+                fun updateItem(item: MediaItem): MediaItem {
+                    if (item.uriString !in uris) return item
+                    val dur = item.durationMs.takeIf { it > 0L }
+                        ?: item.progress?.durationMs?.takeIf { it > 0L }
+                        ?: 1L
+                    val newProgress = PlaybackProgress(
+                        uriString = item.uriString,
+                        positionMs = if (watched) dur else 0L,
+                        durationMs = dur,
+                        completed = watched,
+                        lastPlayedEpochMs = now
+                    )
+                    return item.copy(progress = newProgress)
+                }
+
+                val updatedMovies = libraryState.movies.map(::updateItem)
+                val updatedSeries = libraryState.series.map { group ->
+                    group.copy(episodes = group.episodes.map(::updateItem))
+                }
+                val updatedContinue = if (watched) {
+                    libraryState.continueWatching.filterNot { it.uriString in uris }
+                } else {
+                    libraryState.continueWatching.map(::updateItem)
+                }
+
+                libraryState = libraryState.copy(
+                    movies = updatedMovies,
+                    series = updatedSeries,
+                    continueWatching = updatedContinue
+                )
+
+                detailTarget = when (val current = detailTarget) {
+                    is UltraDetailTarget.Movie -> UltraDetailTarget.Movie(updateItem(current.item))
+                    is UltraDetailTarget.Series -> UltraDetailTarget.Series(
+                        current.group.copy(episodes = current.group.episodes.map(::updateItem))
+                    )
+                    null -> null
+                }
+
+                scope.launch(Dispatchers.IO) {
+                    uris.forEach { uri ->
+                        prefsStore.markCompleted(uri, watched)
+                    }
+                }
+            }
+
+            fun applyInstantResetProgress(uri: String) {
+                if (uri.isBlank()) return
+
+                fun clearItem(item: MediaItem): MediaItem {
+                    return if (item.uriString == uri) item.copy(progress = null) else item
+                }
+
+                libraryState = libraryState.copy(
+                    movies = libraryState.movies.map(::clearItem),
+                    series = libraryState.series.map { group ->
+                        group.copy(episodes = group.episodes.map(::clearItem))
+                    },
+                    continueWatching = libraryState.continueWatching.filterNot { it.uriString == uri }
+                )
+
+                detailTarget = when (val current = detailTarget) {
+                    is UltraDetailTarget.Movie -> UltraDetailTarget.Movie(clearItem(current.item))
+                    is UltraDetailTarget.Series -> UltraDetailTarget.Series(
+                        current.group.copy(episodes = current.group.episodes.map(::clearItem))
+                    )
+                    null -> null
+                }
+
+                scope.launch(Dispatchers.IO) {
+                    prefsStore.resetProgress(uri)
+                }
+            }
+
+            suspend fun runScan(requestIfMissing: Boolean = true, forceFullDeepScan: Boolean = true) {
                 if (!hasMediaReadPermission()) {
                     if (requestIfMissing) {
                         libraryState = libraryState.copy(isLoading = true, errorMessage = null)
                         requestMediaPermissions { granted ->
                             if (granted) {
                                 permissionDenied = false
-                                scope.launch { runScan(requestIfMissing = false) }
+                                scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
                             } else {
                                 permissionDenied = true
                                 libraryState = libraryState.copy(
@@ -140,60 +218,73 @@ class UltraLibraryActivity : ComponentActivity() {
                     }.getOrDefault(emptyList())
                 }
 
-                if (!hasScannedOnce) {
-                    val cachedScan = runCatching {
-                        UltraLibraryScanner.scanLibrary(
-                            context = applicationContext,
-                            enrichWithTmdb = false,
-                            maxTmdbLookups = 0,
-                            hideNonMediaClips = hideShortClips,
-                            requireMetadata = false,
-                            mpvPlaybackStates = mpvStates
-                        )
-                    }.getOrNull()
-
-                    if (cachedScan != null && (cachedScan.movies.isNotEmpty() || cachedScan.series.isNotEmpty())) {
-                        hasScannedOnce = true
-                        libraryState = cachedScan.copy(isLoading = false)
-                        scope.launch(Dispatchers.IO) {
-                            UltraImagePrefetcher.prefetchLibrary(applicationContext, cachedScan)
-                        }
-                    }
-                }
-
-                val result = runCatching {
+                // STEP 1: Instant UI load (MediaStore + cached TMDB posters only)
+                val fastScan = runCatching {
                     UltraLibraryScanner.scanLibrary(
                         context = applicationContext,
-                        enrichWithTmdb = true,
-                        maxTmdbLookups = 50,
+                        enrichWithTmdb = false,
+                        maxTmdbLookups = 0,
                         hideNonMediaClips = hideShortClips,
                         requireMetadata = false,
-                        mpvPlaybackStates = mpvStates
+                        mpvPlaybackStates = mpvStates,
+                        deepScan = false
                     )
+                }.getOrNull()
+
+                if (fastScan != null && (fastScan.movies.isNotEmpty() || fastScan.series.isNotEmpty() || !hasScannedOnce)) {
+                    hasScannedOnce = true
+                    libraryState = fastScan.copy(isLoading = false)
+                    scope.launch(Dispatchers.IO) {
+                        UltraImagePrefetcher.prefetchLibrary(applicationContext, fastScan)
+                    }
                 }
 
-                result.onSuccess { scanned ->
-                    hasScannedOnce = true
-                    libraryState = scanned.copy(isLoading = false)
-                    detailTarget = when (val current = detailTarget) {
-                        is UltraDetailTarget.Movie -> {
-                            val updated = scanned.movies.firstOrNull { it.uriString == current.item.uriString }
-                            updated?.let { UltraDetailTarget.Movie(it) }
-                        }
-                        is UltraDetailTarget.Series -> {
-                            val updated = scanned.series.firstOrNull { it.key == current.group.key }
-                            updated?.let { UltraDetailTarget.Series(it) }
-                        }
-                        null -> null
+                // STEP 2: Background heavy scan (deep folders + new TMDB metadata) without blocking UI
+                if (!forceFullDeepScan) return
+
+                scope.launch(Dispatchers.IO) {
+                    val result = runCatching {
+                        UltraLibraryScanner.scanLibrary(
+                            context = applicationContext,
+                            enrichWithTmdb = true,
+                            maxTmdbLookups = 50,
+                            hideNonMediaClips = hideShortClips,
+                            requireMetadata = false,
+                            mpvPlaybackStates = mpvStates,
+                            deepScan = true
+                        )
                     }
-                    scope.launch(Dispatchers.IO) {
-                        UltraImagePrefetcher.prefetchLibrary(applicationContext, scanned)
+
+                    result.onSuccess { scanned ->
+                        // Start prefetching poster images right away before UI even settles
+                        launch {
+                            UltraImagePrefetcher.prefetchLibrary(applicationContext, scanned)
+                        }
+                        withContext(Dispatchers.Main) {
+                            hasScannedOnce = true
+                            libraryState = scanned.copy(isLoading = false)
+                            detailTarget = when (val current = detailTarget) {
+                                is UltraDetailTarget.Movie -> {
+                                    val updated = scanned.movies.firstOrNull { it.uriString == current.item.uriString }
+                                    updated?.let { UltraDetailTarget.Movie(it) }
+                                }
+                                is UltraDetailTarget.Series -> {
+                                    val updated = scanned.series.firstOrNull { it.key == current.group.key }
+                                    updated?.let { UltraDetailTarget.Series(it) }
+                                }
+                                null -> null
+                            }
+                        }
+                    }.onFailure { err ->
+                        if (libraryState.movies.isEmpty() && libraryState.series.isEmpty()) {
+                            withContext(Dispatchers.Main) {
+                                libraryState = libraryState.copy(
+                                    isLoading = false,
+                                    errorMessage = err.message ?: "Library scan failed."
+                                )
+                            }
+                        }
                     }
-                }.onFailure { err ->
-                    libraryState = libraryState.copy(
-                        isLoading = false,
-                        errorMessage = err.message ?: "Library scan failed."
-                    )
                 }
             }
 
@@ -218,7 +309,7 @@ class UltraLibraryActivity : ComponentActivity() {
                     }
                     if (ok) {
                         Toast.makeText(applicationContext, "Renamed", Toast.LENGTH_SHORT).show()
-                        runScan(requestIfMissing = false)
+                        runScan(requestIfMissing = false, forceFullDeepScan = true)
                     } else {
                         Toast.makeText(applicationContext, "Rename failed (check storage permission)", Toast.LENGTH_SHORT).show()
                     }
@@ -233,7 +324,7 @@ class UltraLibraryActivity : ComponentActivity() {
                     if (ok) {
                         Toast.makeText(applicationContext, "Deleted", Toast.LENGTH_SHORT).show()
                         if (closeDetail) detailTarget = null
-                        runScan(requestIfMissing = false)
+                        runScan(requestIfMissing = false, forceFullDeepScan = true)
                     } else {
                         Toast.makeText(applicationContext, "Delete failed (check storage permission)", Toast.LENGTH_SHORT).show()
                     }
@@ -241,13 +332,13 @@ class UltraLibraryActivity : ComponentActivity() {
             }
 
             LaunchedEffect(Unit) {
-                runScan(requestIfMissing = true)
+                runScan(requestIfMissing = true, forceFullDeepScan = true)
             }
 
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_RESUME && hasScannedOnce) {
-                        scope.launch { runScan(requestIfMissing = false) }
+                        scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(observer)
@@ -279,7 +370,7 @@ class UltraLibraryActivity : ComponentActivity() {
                         onToggleHideShortClips = { enabled ->
                             hideShortClips = enabled
                             prefsStore.setHideNonMediaClips(enabled)
-                            scope.launch { runScan(requestIfMissing = false) }
+                            scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
                         },
                         onToggleShowRatings = { enabled ->
                             showRatings = enabled
@@ -305,27 +396,27 @@ class UltraLibraryActivity : ComponentActivity() {
                             onFolderPickedCallback = { path ->
                                 prefsStore.addCustomFolder(path)
                                 customFolders = prefsStore.getCustomFolders()
-                                scope.launch { runScan(requestIfMissing = false) }
+                                scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
                             }
                             folderPickerLauncher.launch(null)
                         },
                         onRemoveCustomFolder = { path ->
                             prefsStore.removeCustomFolder(path)
                             customFolders = prefsStore.getCustomFolders()
-                            scope.launch { runScan(requestIfMissing = false) }
+                            scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
                         },
                         onRescanLibrary = {
-                            scope.launch { runScan(requestIfMissing = true) }
+                            scope.launch { runScan(requestIfMissing = true, forceFullDeepScan = true) }
                         },
                         onClearMetadataCache = {
                             prefsStore.clearMetadataCaches()
                             UltraImagePrefetcher.clearSessionTracking()
-                            scope.launch { runScan(requestIfMissing = false) }
+                            scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
                         },
                         onClearManualOverrides = {
                             prefsStore.clearAllManualOverrides()
                             UltraImagePrefetcher.clearSessionTracking()
-                            scope.launch { runScan(requestIfMissing = false) }
+                            scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
                         },
                         onOpenStoragePermissions = { openAppPermissionSettings() },
                         onOpenPlayerSettings = { openPlayerSettings() }
@@ -349,22 +440,20 @@ class UltraLibraryActivity : ComponentActivity() {
                             launchMediaItem(item, seriesEpisodes)
                         },
                         onToggleWatched = { uri, watched ->
-                            prefsStore.markCompleted(uri, watched)
-                            scope.launch { runScan(requestIfMissing = false) }
+                            applyInstantWatchedState(setOf(uri), watched)
                         },
                         onResetProgress = { uri ->
-                            prefsStore.resetProgress(uri)
-                            scope.launch { runScan(requestIfMissing = false) }
+                            applyInstantResetProgress(uri)
                         },
                         onApplyManualOverride = { key, meta ->
                             prefsStore.saveManualOverride(key, meta)
                             UltraImagePrefetcher.clearSessionTracking()
-                            scope.launch { runScan(requestIfMissing = false) }
+                            scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
                         },
                         onClearManualOverride = { key ->
                             prefsStore.clearManualOverride(key)
                             UltraImagePrefetcher.clearSessionTracking()
-                            scope.launch { runScan(requestIfMissing = false) }
+                            scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
                         },
                         onOpenInFileExplorer = { item ->
                             openInFileExplorer(item)
@@ -399,14 +488,10 @@ class UltraLibraryActivity : ComponentActivity() {
                         },
                         onOpenSeries = { group -> detailTarget = UltraDetailTarget.Series(group) },
                         onToggleWatched = { uri, watched ->
-                            prefsStore.markCompleted(uri, watched)
-                            scope.launch { runScan(requestIfMissing = false) }
+                            applyInstantWatchedState(setOf(uri), watched)
                         },
                         onToggleSeriesWatched = { group, watched ->
-                            group.episodes.forEach { ep ->
-                                prefsStore.markCompleted(ep.uriString, watched)
-                            }
-                            scope.launch { runScan(requestIfMissing = false) }
+                            applyInstantWatchedState(group.episodes.map { it.uriString }.toSet(), watched)
                         },
                         onRenameMedia = { item, newName -> handleRenameMedia(item, newName) },
                         onShareMedia = { item -> handleShareMedia(item) },
@@ -415,7 +500,7 @@ class UltraLibraryActivity : ComponentActivity() {
                             if (permissionDenied) {
                                 openAppPermissionSettings()
                             } else {
-                                scope.launch { runScan(requestIfMissing = true) }
+                                scope.launch { runScan(requestIfMissing = true, forceFullDeepScan = true) }
                             }
                         },
                         onOpenSettings = { showSettings = true }
