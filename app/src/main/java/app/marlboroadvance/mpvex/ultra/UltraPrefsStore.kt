@@ -1,6 +1,7 @@
 package app.marlboroadvance.mpvex.ultra
 
 import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
 
 class UltraPrefsStore(context: Context) {
@@ -50,6 +51,19 @@ class UltraPrefsStore(context: Context) {
         if (map.remove(uriString) != null) {
             saveJsonMap(KEY_PROGRESS, map)
         }
+    }
+
+    fun moveProgressKey(oldUri: String, newUri: String) {
+        if (oldUri.isBlank() || newUri.isBlank() || oldUri == newUri) return
+        val map = loadJsonMap(KEY_PROGRESS)
+        val raw = map.remove(oldUri) ?: return
+        val updated = runCatching {
+            val obj = JSONObject(raw)
+            obj.put("uriString", newUri)
+            obj.toString()
+        }.getOrDefault(raw)
+        map[newUri] = updated
+        saveJsonMap(KEY_PROGRESS, map)
     }
 
     fun getProgress(uriString: String): PlaybackProgress? {
@@ -103,6 +117,14 @@ class UltraPrefsStore(context: Context) {
         saveJsonMap(KEY_OVERRIDES, map)
     }
 
+    fun moveManualOverrideKey(oldKey: String, newKey: String) {
+        if (oldKey.isBlank() || newKey.isBlank() || oldKey == newKey) return
+        val map = loadJsonMap(KEY_OVERRIDES)
+        val raw = map.remove(oldKey) ?: return
+        map[newKey] = raw
+        saveJsonMap(KEY_OVERRIDES, map)
+    }
+
     fun clearManualOverride(mediaKey: String) {
         if (mediaKey.isBlank()) return
         val map = loadJsonMap(KEY_OVERRIDES)
@@ -153,6 +175,37 @@ class UltraPrefsStore(context: Context) {
             if (meta != null) result[key] = meta
         }
         return result
+    }
+
+    fun getCustomFolders(): List<String> {
+        val raw = prefs.getString(KEY_CUSTOM_FOLDERS, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val path = arr.optString(i).trim()
+                    if (path.isNotBlank()) add(path)
+                }
+            }.distinct()
+        }.getOrDefault(emptyList())
+    }
+
+    fun addCustomFolder(path: String) {
+        val clean = path.trim()
+        if (clean.isBlank()) return
+        val updated = (getCustomFolders() + clean).distinct()
+        saveCustomFolders(updated)
+    }
+
+    fun removeCustomFolder(path: String) {
+        val updated = getCustomFolders().filterNot { it == path }
+        saveCustomFolders(updated)
+    }
+
+    private fun saveCustomFolders(folders: List<String>) {
+        val arr = JSONArray()
+        folders.forEach { arr.put(it) }
+        prefs.edit().putString(KEY_CUSTOM_FOLDERS, arr.toString()).apply()
     }
 
     fun getWatchlistKeys(): Set<String> = emptySet()
@@ -220,6 +273,7 @@ class UltraPrefsStore(context: Context) {
         private const val PREFS_NAME = "mpvex_ultra_prefs"
         private const val KEY_PROGRESS = "playback_progress_json"
         private const val KEY_OVERRIDES = "tmdb_overrides_json"
+        private const val KEY_CUSTOM_FOLDERS = "custom_scan_folders_json"
         private const val KEY_HIDE_SHORT_CLIPS = "hide_short_clips"
         private const val KEY_SHOW_RATINGS = "show_ratings"
         private const val KEY_GRID_COLUMNS = "grid_columns"
