@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
 import app.marlboroadvance.mpvex.MainActivity
+import app.marlboroadvance.mpvex.ui.player.PlayerActivity
 import kotlinx.coroutines.launch
 
 class UltraLibraryActivity : ComponentActivity() {
@@ -95,7 +96,6 @@ class UltraLibraryActivity : ComponentActivity() {
 
                 result.onSuccess { scanned ->
                     libraryState = scanned.copy(isLoading = false)
-                    // Refresh currently open detail target if needed
                     detailTarget = when (val current = detailTarget) {
                         is UltraDetailTarget.Movie -> {
                             val updated = scanned.movies.firstOrNull { it.uriString == current.item.uriString }
@@ -161,6 +161,12 @@ class UltraLibraryActivity : ComponentActivity() {
                     onOpenMovie = { movie -> detailTarget = UltraDetailTarget.Movie(movie) },
                     onPlayMedia = { item -> launchMediaItem(item) },
                     onOpenSeries = { group -> detailTarget = UltraDetailTarget.Series(group) },
+                    onToggleWatchlist = { key ->
+                        prefsStore.toggleWatchlist(key)
+                        libraryState = libraryState.copy(
+                            watchlistKeys = prefsStore.getWatchlistKeys()
+                        )
+                    },
                     onRescan = {
                         if (permissionDenied) {
                             openAppPermissionSettings()
@@ -209,9 +215,9 @@ class UltraLibraryActivity : ComponentActivity() {
     }
 
     private fun launchMediaItem(item: MediaItem) {
-        val intent = Intent(Intent.ACTION_VIEW).apply {
+        val intent = Intent(this, PlayerActivity::class.java).apply {
+            action = Intent.ACTION_VIEW
             setDataAndType(Uri.parse(item.uriString), "video/*")
-            setPackage(packageName)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             putExtra("title", item.tmdb?.title ?: item.displayTitle)
         }
