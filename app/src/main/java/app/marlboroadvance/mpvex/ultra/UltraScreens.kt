@@ -26,7 +26,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Home
@@ -37,6 +36,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -71,11 +71,12 @@ import java.util.Locale
 private val UltraBlack = Color(0xFF000000)
 private val UltraSurface = Color(0xFF111217)
 private val UltraGlass = Color(0xFF1A1B22).copy(alpha = 0.86f)
-private val UltraBorder = Color.White.copy(alpha = 0.12f)
+private val UltraBorder = Color.White.copy(alpha = 0.14f)
 private val UltraCyan = Color(0xFF26D0E8)
+private val UltraGreen = Color(0xFF22C55E)
 private val UltraGold = Color(0xFFF5C518)
-private val UltraTextPrimary = Color(0xFFF7F7FA)
-private val UltraTextMuted = Color(0xFF9E9FA8)
+private val UltraTextPrimary = Color(0xFFFFFFFF)
+private val UltraTextMuted = Color(0xFFD2D4DE)
 
 private sealed interface HeroEntry {
     val title: String
@@ -105,15 +106,19 @@ private sealed interface HeroEntry {
 fun UltraLibraryScreen(
     state: UltraLibraryState,
     selectedTab: Int,
+    showRatings: Boolean,
+    gridColumns: Int,
     onSelectTab: (Int) -> Unit,
     onOpenMovie: (MediaItem) -> Unit,
     onPlayMedia: (MediaItem) -> Unit,
     onOpenSeries: (SeriesGroup) -> Unit,
-    onToggleWatchlist: (String) -> Unit,
+    onToggleWatched: (uriString: String, watched: Boolean) -> Unit,
+    onToggleSeriesWatched: (SeriesGroup, Boolean) -> Unit,
     onRescan: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
+    val safeCols = gridColumns.coerceIn(2, 3)
 
     val heroItems = remember(state.continueWatching, state.movies, state.series) {
         buildList<HeroEntry> {
@@ -125,25 +130,6 @@ fun UltraLibraryScreen(
             }
             state.series.take(3).forEach { add(HeroEntry.SeriesEntry(it)) }
         }.take(6)
-    }
-
-    val watchlistEntries = remember(state.watchlistKeys, state.movies, state.series) {
-        if (state.watchlistKeys.isEmpty()) {
-            emptyList()
-        } else {
-            buildList<HeroEntry> {
-                state.series.forEach { group ->
-                    if ("tv:${group.key}" in state.watchlistKeys) {
-                        add(HeroEntry.SeriesEntry(group))
-                    }
-                }
-                state.movies.forEach { movie ->
-                    if ("movie:${movie.uriString}" in state.watchlistKeys) {
-                        add(HeroEntry.MovieEntry(movie))
-                    }
-                }
-            }
-        }
     }
 
     Box(
@@ -207,10 +193,12 @@ fun UltraLibraryScreen(
                     onQueryChange = { searchQuery = it },
                     movies = state.movies,
                     series = state.series,
-                    watchlistKeys = state.watchlistKeys,
+                    showRatings = showRatings,
+                    gridColumns = safeCols,
                     onOpenMovie = onOpenMovie,
                     onOpenSeries = onOpenSeries,
-                    onToggleWatchlist = onToggleWatchlist
+                    onToggleWatched = onToggleWatched,
+                    onToggleSeriesWatched = onToggleSeriesWatched
                 )
             }
 
@@ -219,7 +207,7 @@ fun UltraLibraryScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 128.dp)
                 ) {
-                    // Tab 0 = Home (Hero + Continue Watching + My List + Shows + Movies)
+                    // Tab 0 = Home (Hero + Continue Watching + Shows + Movies)
                     if (selectedTab == 0) {
                         if (heroItems.isNotEmpty()) {
                             item(key = "hero_banner") {
@@ -271,50 +259,6 @@ fun UltraLibraryScreen(
                             }
                         }
 
-                        if (watchlistEntries.isNotEmpty()) {
-                            item(key = "my_list") {
-                                SectionHeader(
-                                    title = "My List",
-                                    trailingText = watchlistEntries.size.toString()
-                                )
-                                LazyRow(
-                                    contentPadding = PaddingValues(horizontal = 16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    items(watchlistEntries, key = { entry ->
-                                        when (entry) {
-                                            is HeroEntry.MovieEntry -> "wl_m_${entry.item.id}"
-                                            is HeroEntry.SeriesEntry -> "wl_s_${entry.group.key}"
-                                        }
-                                    }) { entry ->
-                                        when (entry) {
-                                            is HeroEntry.MovieEntry -> {
-                                                val key = "movie:${entry.item.uriString}"
-                                                MoviePosterCard(
-                                                    item = entry.item,
-                                                    isInWatchlist = true,
-                                                    onToggleWatchlist = { onToggleWatchlist(key) },
-                                                    onClick = { onOpenMovie(entry.item) },
-                                                    modifier = Modifier.width(156.dp)
-                                                )
-                                            }
-                                            is HeroEntry.SeriesEntry -> {
-                                                val key = "tv:${entry.group.key}"
-                                                SeriesPosterCard(
-                                                    group = entry.group,
-                                                    isInWatchlist = true,
-                                                    onToggleWatchlist = { onToggleWatchlist(key) },
-                                                    onClick = { onOpenSeries(entry.group) },
-                                                    modifier = Modifier.width(156.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(10.dp))
-                            }
-                        }
-
                         if (state.series.isNotEmpty()) {
                             item(key = "shows_header") {
                                 SectionHeader(
@@ -322,34 +266,29 @@ fun UltraLibraryScreen(
                                     trailingText = state.series.size.toString()
                                 )
                             }
-                            val seriesRows = state.series.chunked(2)
-                            items(seriesRows, key = { row -> "s_${row.first().key}" }) { pair ->
-                                PosterGridRow(
-                                    left = {
-                                        val key0 = "tv:${pair[0].key}"
-                                        SeriesPosterCard(
-                                            group = pair[0],
-                                            isInWatchlist = key0 in state.watchlistKeys,
-                                            onToggleWatchlist = { onToggleWatchlist(key0) },
-                                            onClick = { onOpenSeries(pair[0]) },
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    },
-                                    right = {
-                                        if (pair.size > 1) {
-                                            val key1 = "tv:${pair[1].key}"
+                            val seriesRows = state.series.chunked(safeCols)
+                            items(seriesRows, key = { row -> "s_${row.first().key}" }) { rowItems ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    for (i in 0 until safeCols) {
+                                        if (i < rowItems.size) {
+                                            val group = rowItems[i]
                                             SeriesPosterCard(
-                                                group = pair[1],
-                                                isInWatchlist = key1 in state.watchlistKeys,
-                                                onToggleWatchlist = { onToggleWatchlist(key1) },
-                                                onClick = { onOpenSeries(pair[1]) },
+                                                group = group,
+                                                showRatings = showRatings,
+                                                onToggleWatched = { watched -> onToggleSeriesWatched(group, watched) },
+                                                onClick = { onOpenSeries(group) },
                                                 modifier = Modifier.weight(1f)
                                             )
                                         } else {
                                             Spacer(modifier = Modifier.weight(1f))
                                         }
                                     }
-                                )
+                                }
                             }
                         }
 
@@ -360,34 +299,29 @@ fun UltraLibraryScreen(
                                     trailingText = state.movies.size.toString()
                                 )
                             }
-                            val movieRows = state.movies.chunked(2)
-                            items(movieRows, key = { row -> "m_${row.first().id}" }) { pair ->
-                                PosterGridRow(
-                                    left = {
-                                        val key0 = "movie:${pair[0].uriString}"
-                                        MoviePosterCard(
-                                            item = pair[0],
-                                            isInWatchlist = key0 in state.watchlistKeys,
-                                            onToggleWatchlist = { onToggleWatchlist(key0) },
-                                            onClick = { onOpenMovie(pair[0]) },
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    },
-                                    right = {
-                                        if (pair.size > 1) {
-                                            val key1 = "movie:${pair[1].uriString}"
+                            val movieRows = state.movies.chunked(safeCols)
+                            items(movieRows, key = { row -> "m_${row.first().id}" }) { rowItems ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    for (i in 0 until safeCols) {
+                                        if (i < rowItems.size) {
+                                            val movie = rowItems[i]
                                             MoviePosterCard(
-                                                item = pair[1],
-                                                isInWatchlist = key1 in state.watchlistKeys,
-                                                onToggleWatchlist = { onToggleWatchlist(key1) },
-                                                onClick = { onOpenMovie(pair[1]) },
+                                                item = movie,
+                                                showRatings = showRatings,
+                                                onToggleWatched = { watched -> onToggleWatched(movie.uriString, watched) },
+                                                onClick = { onOpenMovie(movie) },
                                                 modifier = Modifier.weight(1f)
                                             )
                                         } else {
                                             Spacer(modifier = Modifier.weight(1f))
                                         }
                                     }
-                                )
+                                }
                             }
                         }
                     }
@@ -401,34 +335,29 @@ fun UltraLibraryScreen(
                                 trailingText = state.movies.size.toString()
                             )
                         }
-                        val movieRows = state.movies.chunked(2)
-                        items(movieRows, key = { row -> "tab_m_${row.first().id}" }) { pair ->
-                            PosterGridRow(
-                                left = {
-                                    val key0 = "movie:${pair[0].uriString}"
-                                    MoviePosterCard(
-                                        item = pair[0],
-                                        isInWatchlist = key0 in state.watchlistKeys,
-                                        onToggleWatchlist = { onToggleWatchlist(key0) },
-                                        onClick = { onOpenMovie(pair[0]) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                },
-                                right = {
-                                    if (pair.size > 1) {
-                                        val key1 = "movie:${pair[1].uriString}"
+                        val movieRows = state.movies.chunked(safeCols)
+                        items(movieRows, key = { row -> "tab_m_${row.first().id}" }) { rowItems ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                for (i in 0 until safeCols) {
+                                    if (i < rowItems.size) {
+                                        val movie = rowItems[i]
                                         MoviePosterCard(
-                                            item = pair[1],
-                                            isInWatchlist = key1 in state.watchlistKeys,
-                                            onToggleWatchlist = { onToggleWatchlist(key1) },
-                                            onClick = { onOpenMovie(pair[1]) },
+                                            item = movie,
+                                            showRatings = showRatings,
+                                            onToggleWatched = { watched -> onToggleWatched(movie.uriString, watched) },
+                                            onClick = { onOpenMovie(movie) },
                                             modifier = Modifier.weight(1f)
                                         )
                                     } else {
                                         Spacer(modifier = Modifier.weight(1f))
                                     }
                                 }
-                            )
+                            }
                         }
                     }
 
@@ -441,34 +370,29 @@ fun UltraLibraryScreen(
                                 trailingText = state.series.size.toString()
                             )
                         }
-                        val seriesRows = state.series.chunked(2)
-                        items(seriesRows, key = { row -> "tab_s_${row.first().key}" }) { pair ->
-                            PosterGridRow(
-                                left = {
-                                    val key0 = "tv:${pair[0].key}"
-                                    SeriesPosterCard(
-                                        group = pair[0],
-                                        isInWatchlist = key0 in state.watchlistKeys,
-                                        onToggleWatchlist = { onToggleWatchlist(key0) },
-                                        onClick = { onOpenSeries(pair[0]) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                },
-                                right = {
-                                    if (pair.size > 1) {
-                                        val key1 = "tv:${pair[1].key}"
+                        val seriesRows = state.series.chunked(safeCols)
+                        items(seriesRows, key = { row -> "tab_s_${row.first().key}" }) { rowItems ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                for (i in 0 until safeCols) {
+                                    if (i < rowItems.size) {
+                                        val group = rowItems[i]
                                         SeriesPosterCard(
-                                            group = pair[1],
-                                            isInWatchlist = key1 in state.watchlistKeys,
-                                            onToggleWatchlist = { onToggleWatchlist(key1) },
-                                            onClick = { onOpenSeries(pair[1]) },
+                                            group = group,
+                                            showRatings = showRatings,
+                                            onToggleWatched = { watched -> onToggleSeriesWatched(group, watched) },
+                                            onClick = { onOpenSeries(group) },
                                             modifier = Modifier.weight(1f)
                                         )
                                     } else {
                                         Spacer(modifier = Modifier.weight(1f))
                                     }
                                 }
-                            )
+                            }
                         }
                     }
                 }
@@ -573,7 +497,7 @@ private fun DynamicHeroBanner(
                         Text(
                             text = entry.overview,
                             style = MaterialTheme.typography.bodySmall,
-                            color = UltraTextPrimary.copy(alpha = 0.84f),
+                            color = UltraTextPrimary.copy(alpha = 0.92f),
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
                             lineHeight = 18.sp
@@ -718,13 +642,13 @@ private fun ContinueWatchingCard(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .padding(12.dp)
+                .padding(start = 12.dp, end = 12.dp, bottom = 14.dp)
         ) {
             Text(
                 text = item.tmdb?.title ?: item.displayTitle,
                 style = MaterialTheme.typography.titleSmall,
                 color = UltraTextPrimary,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Bold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -736,36 +660,39 @@ private fun ContinueWatchingCard(
                     color = UltraTextMuted
                 )
             }
-            Spacer(modifier = Modifier.height(8.dp))
-            LinearProgressIndicator(
-                progress = { fraction.coerceIn(0.05f, 1f) },
-                color = UltraCyan,
-                trackColor = Color.White.copy(alpha = 0.22f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(3.dp)
-                    .clip(CircleShape)
-            )
         }
+        LinearProgressIndicator(
+            progress = { fraction.coerceIn(0.05f, 1f) },
+            color = UltraGreen,
+            trackColor = Color.White.copy(alpha = 0.22f),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(3.dp)
+        )
     }
 }
 
 @Composable
 private fun MoviePosterCard(
     item: MediaItem,
-    isInWatchlist: Boolean,
-    onToggleWatchlist: () -> Unit,
+    showRatings: Boolean,
+    onToggleWatched: (Boolean) -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val posterUrl = resolveArtworkUrl(item.tmdb?.posterPath ?: item.tmdb?.backdropPath, "w500")
+    val isWatched = item.progress?.completed == true
+    val progressFraction = item.progress?.progressFraction ?: 0f
+
     PosterCardFrame(
         title = item.tmdb?.title ?: item.displayTitle,
         year = item.tmdb?.year,
-        rating = item.tmdb?.voteAverage,
+        rating = if (showRatings) item.tmdb?.voteAverage else null,
         posterUrl = posterUrl,
-        isInWatchlist = isInWatchlist,
-        onToggleWatchlist = onToggleWatchlist,
+        isWatched = isWatched,
+        progressFraction = progressFraction,
+        onToggleWatched = { onToggleWatched(!isWatched) },
         onClick = onClick,
         modifier = modifier
     )
@@ -774,19 +701,30 @@ private fun MoviePosterCard(
 @Composable
 private fun SeriesPosterCard(
     group: SeriesGroup,
-    isInWatchlist: Boolean,
-    onToggleWatchlist: () -> Unit,
+    showRatings: Boolean,
+    onToggleWatched: (Boolean) -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val posterUrl = resolveArtworkUrl(group.tmdb?.posterPath ?: group.tmdb?.backdropPath, "w500")
+    val isWatched = group.episodes.isNotEmpty() && group.episodes.all { it.progress?.completed == true }
+    val progressFraction = remember(group.episodes) {
+        if (group.episodes.isEmpty()) {
+            0f
+        } else {
+            val total = group.episodes.sumOf { (it.progress?.progressFraction ?: 0f).toDouble() }
+            (total / group.episodes.size).toFloat().coerceIn(0f, 1f)
+        }
+    }
+
     PosterCardFrame(
         title = group.tmdb?.title ?: group.title,
         year = group.tmdb?.year ?: "${group.episodeCount} eps",
-        rating = group.tmdb?.voteAverage,
+        rating = if (showRatings) group.tmdb?.voteAverage else null,
         posterUrl = posterUrl,
-        isInWatchlist = isInWatchlist,
-        onToggleWatchlist = onToggleWatchlist,
+        isWatched = isWatched,
+        progressFraction = progressFraction,
+        onToggleWatched = { onToggleWatched(!isWatched) },
         onClick = onClick,
         modifier = modifier
     )
@@ -798,8 +736,9 @@ private fun PosterCardFrame(
     year: String?,
     rating: Double?,
     posterUrl: String?,
-    isInWatchlist: Boolean,
-    onToggleWatchlist: () -> Unit,
+    isWatched: Boolean,
+    progressFraction: Float,
+    onToggleWatched: () -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -821,7 +760,7 @@ private fun PosterCardFrame(
             )
         }
 
-        // Smooth deep AMOLED bottom fade so title & year sit cleanly inside the poster
+        // Smooth deep AMOLED bottom fade so bright title & year sit cleanly inside the poster
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -829,14 +768,14 @@ private fun PosterCardFrame(
                     Brush.verticalGradient(
                         0.0f to UltraBlack.copy(alpha = 0.14f),
                         0.50f to Color.Transparent,
-                        0.76f to UltraBlack.copy(alpha = 0.76f),
-                        0.90f to UltraBlack.copy(alpha = 0.94f),
+                        0.76f to UltraBlack.copy(alpha = 0.78f),
+                        0.90f to UltraBlack.copy(alpha = 0.95f),
                         1.0f to UltraBlack
                     )
                 )
         )
 
-        // Top-left "+" / "✓" frosted circle
+        // Top-left Watched toggle circle (Green tick when watched)
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -844,21 +783,21 @@ private fun PosterCardFrame(
                 .size(34.dp)
                 .clip(CircleShape)
                 .background(
-                    if (isInWatchlist) UltraCyan.copy(alpha = 0.28f)
+                    if (isWatched) UltraGreen.copy(alpha = 0.28f)
                     else Color(0xFF2B2D33).copy(alpha = 0.68f)
                 )
                 .border(
-                    0.8.dp,
-                    if (isInWatchlist) UltraCyan else Color.White.copy(alpha = 0.14f),
+                    1.dp,
+                    if (isWatched) UltraGreen else Color.White.copy(alpha = 0.16f),
                     CircleShape
                 )
-                .clickable(onClick = onToggleWatchlist),
+                .clickable(onClick = onToggleWatched),
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = if (isInWatchlist) Icons.Filled.Check else Icons.Filled.Add,
-                contentDescription = if (isInWatchlist) "Remove from My List" else "Add to My List",
-                tint = if (isInWatchlist) UltraCyan else UltraTextPrimary,
+                imageVector = if (isWatched) Icons.Filled.Check else Icons.Outlined.VisibilityOff,
+                contentDescription = if (isWatched) "Watched" else "Mark as watched",
+                tint = if (isWatched) UltraGreen else UltraTextPrimary,
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -888,25 +827,25 @@ private fun PosterCardFrame(
                         text = String.format(Locale.US, "%.1f", rating),
                         color = UltraTextPrimary,
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.Bold
                     )
                 }
             }
         }
 
-        // Bottom Title & Release Year inside poster
+        // Bottom Bright Title & Release Year inside poster
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 14.dp)
+                .padding(start = 14.dp, end = 14.dp, bottom = 14.dp)
         ) {
             Text(
                 text = title,
                 color = UltraTextPrimary,
                 fontSize = 16.sp,
                 lineHeight = 20.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Bold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -916,26 +855,23 @@ private fun PosterCardFrame(
                     text = year,
                     color = UltraTextMuted,
                     fontSize = 13.sp,
-                    fontWeight = FontWeight.Normal
+                    fontWeight = FontWeight.Medium
                 )
             }
         }
-    }
-}
 
-@Composable
-private fun PosterGridRow(
-    left: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
-    right: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        left()
-        right()
+        // Thin Green Progress Bar at very bottom of poster
+        if (progressFraction > 0.01f) {
+            LinearProgressIndicator(
+                progress = { progressFraction.coerceIn(0f, 1f) },
+                color = UltraGreen,
+                trackColor = Color.White.copy(alpha = 0.20f),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(3.dp)
+            )
+        }
     }
 }
 
@@ -960,7 +896,8 @@ private fun SectionHeader(
         Text(
             text = trailingText,
             style = MaterialTheme.typography.labelMedium,
-            color = UltraTextMuted
+            color = UltraTextMuted,
+            fontWeight = FontWeight.Medium
         )
     }
 }
@@ -1066,12 +1003,16 @@ private fun UltraSearchTab(
     onQueryChange: (String) -> Unit,
     movies: List<MediaItem>,
     series: List<SeriesGroup>,
-    watchlistKeys: Set<String>,
+    showRatings: Boolean,
+    gridColumns: Int,
     onOpenMovie: (MediaItem) -> Unit,
     onOpenSeries: (SeriesGroup) -> Unit,
-    onToggleWatchlist: (String) -> Unit
+    onToggleWatched: (uriString: String, watched: Boolean) -> Unit,
+    onToggleSeriesWatched: (SeriesGroup, Boolean) -> Unit
 ) {
     val trimmed = query.trim().lowercase(Locale.ROOT)
+    val safeCols = gridColumns.coerceIn(2, 3)
+
     val filteredMovies = remember(movies, trimmed) {
         if (trimmed.isBlank()) movies else movies.filter {
             (it.tmdb?.title ?: it.displayTitle).lowercase(Locale.ROOT).contains(trimmed)
@@ -1122,33 +1063,28 @@ private fun UltraSearchTab(
             item {
                 SectionHeader(title = "Shows", trailingText = filteredSeries.size.toString())
             }
-            items(filteredSeries.chunked(2), key = { "search_s_${it.first().key}" }) { pair ->
-                PosterGridRow(
-                    left = {
-                        val key0 = "tv:${pair[0].key}"
-                        SeriesPosterCard(
-                            group = pair[0],
-                            isInWatchlist = key0 in watchlistKeys,
-                            onToggleWatchlist = { onToggleWatchlist(key0) },
-                            onClick = { onOpenSeries(pair[0]) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    },
-                    right = {
-                        if (pair.size > 1) {
-                            val key1 = "tv:${pair[1].key}"
+            items(filteredSeries.chunked(safeCols), key = { "search_s_${it.first().key}" }) { rowItems ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    for (i in 0 until safeCols) {
+                        if (i < rowItems.size) {
+                            val group = rowItems[i]
                             SeriesPosterCard(
-                                group = pair[1],
-                                isInWatchlist = key1 in watchlistKeys,
-                                onToggleWatchlist = { onToggleWatchlist(key1) },
-                                onClick = { onOpenSeries(pair[1]) },
+                                group = group,
+                                showRatings = showRatings,
+                                onToggleWatched = { watched -> onToggleSeriesWatched(group, watched) },
+                                onClick = { onOpenSeries(group) },
                                 modifier = Modifier.weight(1f)
                             )
                         } else {
                             Spacer(modifier = Modifier.weight(1f))
                         }
                     }
-                )
+                }
             }
         }
 
@@ -1156,33 +1092,28 @@ private fun UltraSearchTab(
             item {
                 SectionHeader(title = "Movies", trailingText = filteredMovies.size.toString())
             }
-            items(filteredMovies.chunked(2), key = { "search_m_${it.first().id}" }) { pair ->
-                PosterGridRow(
-                    left = {
-                        val key0 = "movie:${pair[0].uriString}"
-                        MoviePosterCard(
-                            item = pair[0],
-                            isInWatchlist = key0 in watchlistKeys,
-                            onToggleWatchlist = { onToggleWatchlist(key0) },
-                            onClick = { onOpenMovie(pair[0]) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    },
-                    right = {
-                        if (pair.size > 1) {
-                            val key1 = "movie:${pair[1].uriString}"
+            items(filteredMovies.chunked(safeCols), key = { "search_m_${it.first().id}" }) { rowItems ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    for (i in 0 until safeCols) {
+                        if (i < rowItems.size) {
+                            val movie = rowItems[i]
                             MoviePosterCard(
-                                item = pair[1],
-                                isInWatchlist = key1 in watchlistKeys,
-                                onToggleWatchlist = { onToggleWatchlist(key1) },
-                                onClick = { onOpenMovie(pair[1]) },
+                                item = movie,
+                                showRatings = showRatings,
+                                onToggleWatched = { watched -> onToggleWatched(movie.uriString, watched) },
+                                onClick = { onOpenMovie(movie) },
                                 modifier = Modifier.weight(1f)
                             )
                         } else {
                             Spacer(modifier = Modifier.weight(1f))
                         }
                     }
-                )
+                }
             }
         }
     }
