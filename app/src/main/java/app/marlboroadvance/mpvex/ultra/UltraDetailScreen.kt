@@ -10,10 +10,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -65,12 +68,14 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -99,7 +104,9 @@ fun UltraDetailScreen(
     onClearManualOverride: (overrideKey: String) -> Unit,
     onOpenInFileExplorer: (MediaItem) -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     val kind = when (target) {
         is UltraDetailTarget.Movie -> MediaKind.MOVIE
@@ -122,7 +129,7 @@ fun UltraDetailScreen(
         is UltraDetailTarget.Series -> tmdbMeta?.title ?: target.group.title
     }
 
-    val episodes = when (target) {
+    val allEpisodes = when (target) {
         is UltraDetailTarget.Movie -> emptyList()
         is UltraDetailTarget.Series -> target.group.episodes
     }
@@ -172,30 +179,43 @@ fun UltraDetailScreen(
     LaunchedEffect(tmdbMeta?.id, kind, selectedSeasonNumber) {
         val id = tmdbMeta?.id
         if (kind == MediaKind.SERIES_EPISODE && id != null && id > 0 && selectedSeasonNumber >= 0) {
-            seasonEpisodes = TmdbClient.fetchSeasonEpisodes(tvId = id, seasonNumber = selectedSeasonNumber)
+            seasonEpisodes = TmdbClient.fetchSeasonEpisodes(
+                tvId = id,
+                seasonNumber = selectedSeasonNumber,
+                context = context
+            )
         } else {
             seasonEpisodes = emptyList()
         }
     }
 
-    val activePlayItem = when (target) {
-        is UltraDetailTarget.Movie -> target.item
-        is UltraDetailTarget.Series -> selectedEpisode ?: target.group.episodes.firstOrNull()
+    val visibleEpisodes = remember(allEpisodes, selectedSeasonNumber) {
+        val matchingSeason = allEpisodes.filter { it.seasonNumber == selectedSeasonNumber }
+        if (matchingSeason.isNotEmpty()) matchingSeason else allEpisodes
     }
 
-    val activeEpisodeMeta = remember(seasonEpisodes, activePlayItem) {
+    val activePlayItem = when (target) {
+        is UltraDetailTarget.Movie -> target.item
+        is UltraDetailTarget.Series -> selectedEpisode ?: visibleEpisodes.firstOrNull() ?: allEpisodes.firstOrNull()
+    }
+
+    val activeEpisodeMeta = remember(seasonEpisodes, activePlayItem, selectedSeasonNumber) {
         val epNum = activePlayItem?.episodeNumber ?: return@remember null
         val sNum = activePlayItem.seasonNumber ?: selectedSeasonNumber
         seasonEpisodes.firstOrNull { it.seasonNumber == sNum && it.episodeNumber == epNum }
     }
 
-    // Separate widescreen hero backdrop vs vertical 2:3 poster card
-    val heroBackdropUrl = activeEpisodeMeta?.stillPath
-        ?: tmdbMeta?.backdropPath
-        ?: tmdbMeta?.posterPath
+    // Separate HD widescreen hero backdrop vs vertical 2:3 poster card
+    val heroBackdropUrl = upgradeToHdBackdrop(
+        activeEpisodeMeta?.stillPath
+            ?: tmdbMeta?.backdropPath
+            ?: tmdbMeta?.posterPath
+    )
 
-    val cardPosterUrl = tmdbMeta?.posterPath
-        ?: tmdbMeta?.backdropPath
+    val cardPosterUrl = resolveArtworkUrl(
+        tmdbMeta?.posterPath ?: tmdbMeta?.backdropPath,
+        tmdbSize = "w780"
+    )
 
     val isWatched = activePlayItem?.progress?.completed == true
 
@@ -225,18 +245,21 @@ fun UltraDetailScreen(
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 36.dp)
+            contentPadding = PaddingValues(bottom = navBarBottom + 48.dp)
         ) {
-            // 1. Widescreen Backdrop Hero with deep AMOLED bottom dissolve
+            // 1. Widescreen HD Backdrop Hero with smooth AMOLED bottom dissolve
             item {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(340.dp)
+                        .height(355.dp)
                 ) {
                     if (!heroBackdropUrl.isNullOrBlank()) {
                         AsyncImage(
-                            model = heroBackdropUrl,
+                            model = ImageRequest.Builder(context)
+                                .data(heroBackdropUrl)
+                                .crossfade(true)
+                                .build(),
                             contentDescription = baseTitle,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -249,15 +272,14 @@ fun UltraDetailScreen(
                         )
                     }
 
-                    // Top vignette + smooth AMOLED black fade at bottom
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
                                     0.0f to AmoledBlack.copy(alpha = 0.45f),
-                                    0.35f to Color.Transparent,
-                                    0.72f to AmoledBlack.copy(alpha = 0.78f),
+                                    0.32f to Color.Transparent,
+                                    0.72f to AmoledBlack.copy(alpha = 0.80f),
                                     1.0f to AmoledBlack
                                 )
                             )
@@ -315,9 +337,8 @@ fun UltraDetailScreen(
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Poster with ambient blurred backlight glow
                     Box(
-                        modifier = Modifier.width(104.dp),
+                        modifier = Modifier.width(106.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         if (!cardPosterUrl.isNullOrBlank()) {
@@ -351,7 +372,10 @@ fun UltraDetailScreen(
                         ) {
                             if (!cardPosterUrl.isNullOrBlank()) {
                                 AsyncImage(
-                                    model = cardPosterUrl,
+                                    model = ImageRequest.Builder(context)
+                                        .data(cardPosterUrl)
+                                        .crossfade(true)
+                                        .build(),
                                     contentDescription = baseTitle,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -556,9 +580,13 @@ fun UltraDetailScreen(
                                                 shape = RoundedCornerShape(14.dp)
                                             )
                                     ) {
-                                        if (!season.posterPath.isNullOrBlank()) {
+                                        val seasonPoster = season.posterPath ?: cardPosterUrl
+                                        if (!seasonPoster.isNullOrBlank()) {
                                             AsyncImage(
-                                                model = season.posterPath,
+                                                model = ImageRequest.Builder(context)
+                                                    .data(seasonPoster)
+                                                    .crossfade(true)
+                                                    .build(),
                                                 contentDescription = season.name,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier.fillMaxSize()
@@ -585,26 +613,27 @@ fun UltraDetailScreen(
                     }
                 }
 
-                if (episodes.isNotEmpty()) {
+                if (visibleEpisodes.isNotEmpty()) {
                     item {
                         SectionTitle("Episodes")
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 18.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            items(episodes, key = { it.id }) { ep ->
+                            items(visibleEpisodes, key = { it.id }) { ep ->
                                 val epMeta = seasonEpisodes.firstOrNull {
                                     it.episodeNumber == ep.episodeNumber &&
                                         (ep.seasonNumber == null || it.seasonNumber == ep.seasonNumber)
                                 }
-                                val stillUrl = epMeta?.stillPath ?: tmdbMeta?.backdropPath ?: tmdbMeta?.posterPath
+                                val stillUrl = epMeta?.stillPath ?: heroBackdropUrl ?: cardPosterUrl
                                 val isCurrent = ep.id == activePlayItem?.id
-                                val epLabel = ep.episodeNumber?.let { "$it. " } ?: ""
+                                val epNum = ep.episodeNumber
+                                val epLabel = epNum?.let { "$it. " } ?: ""
                                 val epTitle = epMeta?.name ?: ep.displayTitle
 
                                 Column(
                                     modifier = Modifier
-                                        .width(196.dp)
+                                        .width(204.dp)
                                         .clickable {
                                             selectedEpisode = ep
                                             onPlayMedia(ep)
@@ -624,18 +653,39 @@ fun UltraDetailScreen(
                                     ) {
                                         if (!stillUrl.isNullOrBlank()) {
                                             AsyncImage(
-                                                model = stillUrl,
+                                                model = ImageRequest.Builder(context)
+                                                    .data(stillUrl)
+                                                    .crossfade(true)
+                                                    .build(),
                                                 contentDescription = epTitle,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier.fillMaxSize()
                                             )
                                         }
+                                        if (epNum != null) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = AmoledBlack.copy(alpha = 0.72f),
+                                                modifier = Modifier
+                                                    .align(Alignment.TopStart)
+                                                    .padding(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = "EP $epNum",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (isCurrent) AccentCyan else TextPrimary,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
                                     }
-                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Spacer(modifier = Modifier.height(7.dp))
                                     Text(
                                         text = "$epLabel$epTitle",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = if (isCurrent) AccentCyan else TextPrimary,
+                                        fontWeight = FontWeight.Medium,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -669,7 +719,10 @@ fun UltraDetailScreen(
                                 ) {
                                     if (!member.profilePath.isNullOrBlank()) {
                                         AsyncImage(
-                                            model = member.profilePath,
+                                            model = ImageRequest.Builder(context)
+                                                .data(member.profilePath)
+                                                .crossfade(true)
+                                                .build(),
                                             contentDescription = member.name,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -772,6 +825,13 @@ fun UltraDetailScreen(
                     containerColor = GlassElevated
                 ) {
                     DropdownMenuItem(
+                        text = { Text("Select data", color = AccentCyan, fontWeight = FontWeight.SemiBold) },
+                        onClick = {
+                            menuExpanded = false
+                            showSelectDataSheet = true
+                        }
+                    )
+                    DropdownMenuItem(
                         text = { Text("More information", color = TextPrimary) },
                         onClick = {
                             menuExpanded = false
@@ -783,13 +843,6 @@ fun UltraDetailScreen(
                         onClick = {
                             menuExpanded = false
                             activePlayItem?.let { onResetProgress(it.uriString) }
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Select data", color = TextPrimary) },
-                        onClick = {
-                            menuExpanded = false
-                            showSelectDataSheet = true
                         }
                     )
                     DropdownMenuItem(
@@ -988,6 +1041,11 @@ private fun SelectTmdbDataSheet(
             HorizontalDivider(color = GlassBorder)
         }
     }
+}
+
+private fun upgradeToHdBackdrop(pathOrUrl: String?): String? {
+    val resolved = resolveArtworkUrl(pathOrUrl, tmdbSize = "w1280") ?: return null
+    return resolved.replace("/t/p/w780/", "/t/p/w1280/")
 }
 
 @Composable
