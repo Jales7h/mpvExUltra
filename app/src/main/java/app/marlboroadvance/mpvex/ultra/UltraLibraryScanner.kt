@@ -1,520 +1,811 @@
 package app.marlboroadvance.mpvex.ultra
 
-import android.Manifest
-import android.content.Intent
-import android.content.pm.PackageManager
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.media.MediaScannerConnection
 import android.net.Uri
-import android.os.Build
-import android.os.Bundle
 import android.os.Environment
-import android.provider.DocumentsContract
-import android.provider.Settings
-import android.widget.Toast
-import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import app.marlboroadvance.mpvex.MainActivity
-import app.marlboroadvance.mpvex.database.dao.PlaybackStateDao
-import app.marlboroadvance.mpvex.ui.player.PlayerActivity
+import android.provider.MediaStore
+import androidx.core.content.FileProvider
+import app.marlboroadvance.mpvex.database.entities.PlaybackStateEntity
+import app.marlboroadvance.mpvex.utils.media.MediaIdentifier
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import org.koin.android.ext.android.getKoin
-import kotlin.random.Random
+import org.json.JSONObject
+import java.io.File
+import java.util.Locale
 
-class UltraLibraryActivity : ComponentActivity() {
+object UltraLibraryScanner {
 
-    private var onPermissionResultCallback: ((Boolean) -> Unit)? = null
-    private var onFolderPickedCallback: ((String) -> Unit)? = null
+    private const val MAX_CONCURRENT_LOOKUPS = 5
 
-    private val mediaPermissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
-            val granted = grants.values.any { it } || hasMediaReadPermission()
-            onPermissionResultCallback?.invoke(granted)
-            onPermissionResultCallback = null
-        }
+    private val videoExtensions = setOf(
+        "mp4", "mkv", "avi", "mov", "webm", "m4v", "wmv", "flv", "ts", "m2ts", "3gp", "mpg", "mpeg", "rmvb"
+    )
 
-    private val folderPickerLauncher =
-        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
-            if (treeUri != null) {
-                runCatching {
-                    contentResolver.takePersistableUriPermission(
-                        treeUri,
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
-                }
-                val resolvedPath = resolveTreeUriToPath(treeUri)
-                if (!resolvedPath.isNullOrBlank()) {
-                    onFolderPickedCallback?.invoke(resolvedPath)
+    private val defaultDeepScanFolders = listOf(
+        "Movies", "Download", "Downloads", "Video", "Videos", "Telegram"
+    )
+
+    private val seasonEpisodeRegex = Regex(
+        pattern = """(?i)\b(?:s(\d{1,2})[._ -]?e(\d{1,3})|(\d{1,2})x(\d{1,3}))\b"""
+    )
+    private val episodeOnlyRegex = Regex(
+        pattern = """(?i)\b(?:ep(?:isode)?[._ -]?|e)(\d{1,3})\b"""
+    )
+    private val seriesFolderRegex = Regex(
+        pattern = """(?i)\b(season|s\d{1,2}|episodes?|anime|series)\b"""
+    )
+    private val noiseRegex = Regex(
+        pattern = """(?i)\b(2160p|1080p|720p|480p|web-?dl|webrip|webhdrip|bluray|brrip|hdrip|hdcam|camrip|x264|x265|hevc|av1|aac|ddp5?\.?1|10bit|8bit|dual.?audio|hindi|eng|sub|esub|yts|rarbg|desiremovies|vegamovies|hdhub4u|mkvcinemas|psa|pahe|subsplease|erai-?raws|horriblesubs|judas|ember|animepahe|nyaa|bdremux|uncensored|my|part|vol|volume|org)\b"""
+    )
+    private val animeSignalRegex = Regex(
+        pattern = """(?i)\b(anime|subsplease|erai-?raws|horriblesubs|judas|ember|animepahe|nyaa|bdremux|uncensored)\b"""
+    )
+    private val yearRegex = Regex("""\b(19\d{2}|20\d{2})\b""")
+    private val cameraClipRegex = Regex(
+        pattern = """(?i)^(vid[_-]?\d{8}[_-]?\d{4,6}|video[._ -]?\d{8}[._ -]?\d{4,6}|img[_-]?\d{8}|pxl[_-]?\d{8}|screen[_ -]?recording|record[_ -]?\d{6}|whatsapp[._ -]?video).*"""
+    )
+    private val excludedFolderRegex = Regex(
+        pattern = """(?i)(^|/)(dcim|camera|screenshots?|screen[._ -]?recordings?|movies?/recordings?|reddit|v\.redd\.it|reddit_videos|whatsapp/media/whatsapp video)(/|$)"""
+    )
+    private val randomHashNameRegex = Regex(
+        pattern = """(?i)^(?=[a-z0-9]{12,}$)(?=.*[a-z])(?=.*\d)[a-z0-9]+$"""
+    )
+    private val genericFolders = setOf(
+        "download", "downloads", "movies", "video", "videos", "dcim", "telegram", "0", "emulated", "storage"
+    )
+
+    private data class LookupRequest(
+        val cacheKey: String,
+        val query: String,
+        val kind: MediaKind,
+        val sampleFileName: String
+    )
+
+    private data class ScannedRawItem(
+        val item: MediaItem,
+        val stablePath: String?
+    )
+
+    fun cleanTitle(rawName: String): String {
+        val noExt = rawName.substringBeforeLast('.', rawName)
+        val normalized = noExt
+            .replace('.', ' ')
+            .replace('_', ' ')
+            .replace('-', ' ')
+        val cut = seasonEpisodeRegex.find(normalized)?.range?.first ?: normalized.length
+        val cleaned = normalized.substring(0, cut)
+            .replace(Regex("""[\[\](){}]"""), " ")
+            .replace(noiseRegex, " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        if (cleaned.isBlank()) return ""
+        return cleaned.split(" ")
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { token ->
+                if (yearRegex.matches(token)) {
+                    token
                 } else {
-                    Toast.makeText(this, "Could not resolve folder path", Toast.LENGTH_SHORT).show()
+                    token.lowercase(Locale.ROOT)
+                        .replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString() }
                 }
             }
-            onFolderPickedCallback = null
-        }
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(Color.Transparent.toArgb()),
-            navigationBarStyle = SystemBarStyle.dark(Color.Transparent.toArgb())
-        )
-        super.onCreate(savedInstanceState)
-
-        val prefsStore = UltraPrefsStore(applicationContext)
-
-        setContent {
-            val scope = rememberCoroutineScope()
-            val lifecycleOwner = LocalLifecycleOwner.current
-
-            var libraryState by remember { mutableStateOf(UltraLibraryState(isLoading = true)) }
-            var detailTarget by remember { mutableStateOf<UltraDetailTarget?>(null) }
-            var showSettings by remember { mutableStateOf(false) }
-            var selectedTab by remember { mutableIntStateOf(0) }
-            var permissionDenied by remember { mutableStateOf(false) }
-
-            var hideShortClips by remember { mutableStateOf(prefsStore.isHideNonMediaClips()) }
-            var showRatings by remember { mutableStateOf(prefsStore.isShowRatings()) }
-            var gridColumns by remember { mutableIntStateOf(prefsStore.getGridColumns()) }
-            var adaptiveColorEnabled by remember { mutableStateOf(prefsStore.isAdaptiveColorEnabled()) }
-            var accentThemeMode by remember { mutableStateOf(prefsStore.getAccentThemeMode()) }
-            var glowIntensity by remember { mutableIntStateOf(prefsStore.getGlowIntensity()) }
-            var customFolders by remember { mutableStateOf(prefsStore.getCustomFolders()) }
-            var activeAccentColor by remember {
-                mutableStateOf(resolvePresetAccent(prefsStore.getAccentThemeMode()))
-            }
-            val heroSessionSeed = rememberSaveable { Random.nextLong() }
-            var hasScannedOnce by remember { mutableStateOf(false) }
-
-            suspend fun runScan(requestIfMissing: Boolean = true, forceFullDeepScan: Boolean = true) {
-                if (!hasMediaReadPermission()) {
-                    if (requestIfMissing) {
-                        libraryState = libraryState.copy(isLoading = true, errorMessage = null)
-                        requestMediaPermissions { granted ->
-                            if (granted) {
-                                permissionDenied = false
-                                scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
-                            } else {
-                                permissionDenied = true
-                                libraryState = libraryState.copy(
-                                    isLoading = false,
-                                    errorMessage = "Storage/video permission required to scan library."
-                                )
-                            }
-                        }
-                    } else {
-                        permissionDenied = true
-                        libraryState = libraryState.copy(
-                            isLoading = false,
-                            errorMessage = "Storage/video permission required to scan library."
-                        )
-                    }
-                    return
-                }
-
-                permissionDenied = false
-                if (!hasScannedOnce) {
-                    libraryState = libraryState.copy(isLoading = true, errorMessage = null)
-                }
-
-                val mpvStates = withContext(Dispatchers.IO) {
-                    runCatching {
-                        getKoin().get<PlaybackStateDao>().getAllPlaybackStates()
-                    }.getOrDefault(emptyList())
-                }
-
-                // STEP 1: Instant UI load (MediaStore + cached TMDB posters only, NO heavy deep scan)
-                val fastScan = runCatching {
-                    UltraLibraryScanner.scanLibrary(
-                        context = applicationContext,
-                        enrichWithTmdb = false,
-                        maxTmdbLookups = 0,
-                        hideNonMediaClips = hideShortClips,
-                        requireMetadata = false,
-                        mpvPlaybackStates = mpvStates,
-                        deepScan = false
-                    )
-                }.getOrNull()
-
-                if (fastScan != null && (fastScan.movies.isNotEmpty() || fastScan.series.isNotEmpty() || !hasScannedOnce)) {
-                    hasScannedOnce = true
-                    libraryState = fastScan.copy(isLoading = false)
-                    scope.launch(Dispatchers.IO) {
-                        UltraImagePrefetcher.prefetchLibrary(applicationContext, fastScan)
-                    }
-                }
-
-                // STEP 2: Background heavy scan (deep folders + new TMDB metadata) without blocking UI
-                if (!forceFullDeepScan) return
-
-                scope.launch(Dispatchers.IO) {
-                    val result = runCatching {
-                        UltraLibraryScanner.scanLibrary(
-                            context = applicationContext,
-                            enrichWithTmdb = true,
-                            maxTmdbLookups = 50,
-                            hideNonMediaClips = hideShortClips,
-                            requireMetadata = false,
-                            mpvPlaybackStates = mpvStates,
-                            deepScan = true
-                        )
-                    }
-
-                    result.onSuccess { scanned ->
-                        withContext(Dispatchers.Main) {
-                            hasScannedOnce = true
-                            libraryState = scanned.copy(isLoading = false)
-                            detailTarget = when (val current = detailTarget) {
-                                is UltraDetailTarget.Movie -> {
-                                    val updated = scanned.movies.firstOrNull { it.uriString == current.item.uriString }
-                                    updated?.let { UltraDetailTarget.Movie(it) }
-                                }
-                                is UltraDetailTarget.Series -> {
-                                    val updated = scanned.series.firstOrNull { it.key == current.group.key }
-                                    updated?.let { UltraDetailTarget.Series(it) }
-                                }
-                                null -> null
-                            }
-                        }
-                        UltraImagePrefetcher.prefetchLibrary(applicationContext, scanned)
-                    }.onFailure { err ->
-                        if (libraryState.movies.isEmpty() && libraryState.series.isEmpty()) {
-                            withContext(Dispatchers.Main) {
-                                libraryState = libraryState.copy(
-                                    isLoading = false,
-                                    errorMessage = err.message ?: "Library scan failed."
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            fun handleShareMedia(item: MediaItem) {
-                runCatching {
-                    val shareUri = UltraLibraryScanner.buildShareUri(this, item)
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "video/*"
-                        putExtra(Intent.EXTRA_STREAM, shareUri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    startActivity(Intent.createChooser(intent, "Share video"))
-                }.onFailure {
-                    Toast.makeText(this, "Unable to share file", Toast.LENGTH_SHORT).show()
-                }
-            }
-
-            fun handleRenameMedia(item: MediaItem, newName: String) {
-                scope.launch {
-                    val (ok, _) = withContext(Dispatchers.IO) {
-                        UltraLibraryScanner.renameMediaFile(applicationContext, item, newName)
-                    }
-                    if (ok) {
-                        Toast.makeText(applicationContext, "Renamed", Toast.LENGTH_SHORT).show()
-                        runScan(requestIfMissing = false, forceFullDeepScan = true)
-                    } else {
-                        Toast.makeText(applicationContext, "Rename failed (check storage permission)", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-
-            fun handleDeleteMedia(item: MediaItem, closeDetail: Boolean = false) {
-                scope.launch {
-                    val ok = withContext(Dispatchers.IO) {
-                        UltraLibraryScanner.deleteMediaFile(applicationContext, item)
-                    }
-                    if (ok) {
-                        Toast.makeText(applicationContext, "Deleted", Toast.LENGTH_SHORT).show()
-                        if (closeDetail) detailTarget = null
-                        runScan(requestIfMissing = false, forceFullDeepScan = true)
-                    } else {
-                        Toast.makeText(applicationContext, "Delete failed (check storage permission)", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-
-            LaunchedEffect(Unit) {
-                runScan(requestIfMissing = true, forceFullDeepScan = true)
-            }
-
-            DisposableEffect(lifecycleOwner) {
-                val observer = LifecycleEventObserver { _, event ->
-                    if (event == Lifecycle.Event.ON_RESUME && hasScannedOnce) {
-                        // On resume, do fast sync first, then silent background deep scan
-                        scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
-                    }
-                }
-                lifecycleOwner.lifecycle.addObserver(observer)
-                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-            }
-
-            BackHandler(enabled = showSettings || detailTarget != null || selectedTab != 0) {
-                when {
-                    showSettings -> showSettings = false
-                    detailTarget != null -> detailTarget = null
-                    selectedTab != 0 -> selectedTab = 0
-                }
-            }
-
-            val currentDetail = detailTarget
-            when {
-                showSettings -> {
-                    UltraSettingsScreen(
-                        hideShortClips = hideShortClips,
-                        showRatings = showRatings,
-                        gridColumns = gridColumns,
-                        adaptiveColorEnabled = adaptiveColorEnabled,
-                        accentThemeMode = accentThemeMode,
-                        glowIntensity = glowIntensity,
-                        adaptiveAccentColor = activeAccentColor,
-                        hasStoragePermission = hasMediaReadPermission(),
-                        customFolders = customFolders,
-                        onBack = { showSettings = false },
-                        onToggleHideShortClips = { enabled ->
-                            hideShortClips = enabled
-                            prefsStore.setHideNonMediaClips(enabled)
-                            scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
-                        },
-                        onToggleShowRatings = { enabled ->
-                            showRatings = enabled
-                            prefsStore.setShowRatings(enabled)
-                        },
-                        onSelectGridColumns = { cols ->
-                            gridColumns = cols
-                            prefsStore.setGridColumns(cols)
-                        },
-                        onToggleAdaptiveColor = { enabled ->
-                            adaptiveColorEnabled = enabled
-                            prefsStore.setAdaptiveColorEnabled(enabled)
-                        },
-                        onSelectAccentThemeMode = { mode ->
-                            accentThemeMode = mode
-                            prefsStore.setAccentThemeMode(mode)
-                        },
-                        onSelectGlowIntensity = { level ->
-                            glowIntensity = level
-                            prefsStore.setGlowIntensity(level)
-                        },
-                        onAddCustomFolder = {
-                            onFolderPickedCallback = { path ->
-                                prefsStore.addCustomFolder(path)
-                                customFolders = prefsStore.getCustomFolders()
-                                scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
-                            }
-                            folderPickerLauncher.launch(null)
-                        },
-                        onRemoveCustomFolder = { path ->
-                            prefsStore.removeCustomFolder(path)
-                            customFolders = prefsStore.getCustomFolders()
-                            scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
-                        },
-                        onRescanLibrary = {
-                            scope.launch { runScan(requestIfMissing = true, forceFullDeepScan = true) }
-                        },
-                        onClearMetadataCache = {
-                            prefsStore.clearMetadataCaches()
-                            UltraImagePrefetcher.clearSessionTracking()
-                            scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
-                        },
-                        onClearManualOverrides = {
-                            prefsStore.clearAllManualOverrides()
-                            UltraImagePrefetcher.clearSessionTracking()
-                            scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
-                        },
-                        onOpenStoragePermissions = { openAppPermissionSettings() },
-                        onOpenPlayerSettings = { openPlayerSettings() }
-                    )
-                }
-
-                currentDetail != null -> {
-                    UltraDetailScreen(
-                        target = currentDetail,
-                        adaptiveColorEnabled = adaptiveColorEnabled,
-                        accentThemeMode = accentThemeMode,
-                        glowIntensity = glowIntensity,
-                        initialAccentColor = activeAccentColor,
-                        onBack = { detailTarget = null },
-                        onPlayMedia = { item ->
-                            val seriesEpisodes = if (currentDetail is UltraDetailTarget.Series) {
-                                currentDetail.group.episodes
-                            } else {
-                                null
-                            }
-                            launchMediaItem(item, seriesEpisodes)
-                        },
-                        onToggleWatched = { uri, watched ->
-                            prefsStore.markCompleted(uri, watched)
-                            scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = false) }
-                        },
-                        onResetProgress = { uri ->
-                            prefsStore.resetProgress(uri)
-                            scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = false) }
-                        },
-                        onApplyManualOverride = { key, meta ->
-                            prefsStore.saveManualOverride(key, meta)
-                            UltraImagePrefetcher.clearSessionTracking()
-                            scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
-                        },
-                        onClearManualOverride = { key ->
-                            prefsStore.clearManualOverride(key)
-                            UltraImagePrefetcher.clearSessionTracking()
-                            scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
-                        },
-                        onOpenInFileExplorer = { item ->
-                            openInFileExplorer(item)
-                        },
-                        onRenameMedia = { item, newName -> handleRenameMedia(item, newName) },
-                        onShareMedia = { item -> handleShareMedia(item) },
-                        onDeleteMedia = { item ->
-                            handleDeleteMedia(item, closeDetail = currentDetail is UltraDetailTarget.Movie)
-                        }
-                    )
-                }
-
-                else -> {
-                    UltraLibraryScreen(
-                        state = libraryState,
-                        selectedTab = selectedTab,
-                        showRatings = showRatings,
-                        gridColumns = gridColumns,
-                        adaptiveColorEnabled = adaptiveColorEnabled,
-                        accentThemeMode = accentThemeMode,
-                        glowIntensity = glowIntensity,
-                        heroSessionSeed = heroSessionSeed,
-                        initialAccentColor = activeAccentColor,
-                        onAccentColorChanged = { activeAccentColor = it },
-                        onSelectTab = { tab -> selectedTab = tab },
-                        onOpenMovie = { movie -> detailTarget = UltraDetailTarget.Movie(movie) },
-                        onPlayMedia = { item ->
-                            val matchingSeries = item.seriesKey?.let { key ->
-                                libraryState.series.firstOrNull { it.key == key }
-                            }
-                            launchMediaItem(item, matchingSeries?.episodes)
-                        },
-                        onOpenSeries = { group -> detailTarget = UltraDetailTarget.Series(group) },
-                        onToggleWatched = { uri, watched ->
-                            prefsStore.markCompleted(uri, watched)
-                            scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = false) }
-                        },
-                        onToggleSeriesWatched = { group, watched ->
-                            group.episodes.forEach { ep ->
-                                prefsStore.markCompleted(ep.uriString, watched)
-                            }
-                            scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = false) }
-                        },
-                        onRenameMedia = { item, newName -> handleRenameMedia(item, newName) },
-                        onShareMedia = { item -> handleShareMedia(item) },
-                        onDeleteMedia = { item -> handleDeleteMedia(item, closeDetail = false) },
-                        onRescan = {
-                            if (permissionDenied) {
-                                openAppPermissionSettings()
-                            } else {
-                                scope.launch { runScan(requestIfMissing = true, forceFullDeepScan = true) }
-                            }
-                        },
-                        onOpenSettings = { showSettings = true }
-                    )
-                }
-            }
-        }
     }
 
-    private fun resolveTreeUriToPath(treeUri: Uri): String? {
+    fun buildSearchQuery(rawTitleOrFileName: String): String {
+        val base = cleanTitle(rawTitleOrFileName)
+        if (base.isBlank()) return ""
+
+        val yearMatch = yearRegex.find(base)
+        val upToYear = if (yearMatch != null) {
+            base.substring(0, yearMatch.range.last + 1).trim()
+        } else {
+            base
+        }
+
+        val words = upToYear.split(" ").filter { it.isNotBlank() }
+        val trimmedWords = if (yearMatch == null && words.size > 4) {
+            words.take(4)
+        } else {
+            words
+        }
+        return trimmedWords.joinToString(" ").trim()
+    }
+
+    fun resolveRealPath(context: Context, uriString: String): String? {
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return null
+        if (uri.scheme == "file") return uri.path
+        if (uri.scheme != "content") return null
         return runCatching {
-            val docId = DocumentsContract.getTreeDocumentId(treeUri)
-            val parts = docId.split(":")
-            val type = parts.getOrNull(0) ?: return null
-            val rel = parts.getOrNull(1).orEmpty()
-            if (type.equals("primary", ignoreCase = true)) {
-                val root = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
-                if (rel.isBlank()) root else "$root/$rel"
-            } else {
+            context.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.Video.Media.DATA),
+                null,
+                null,
                 null
+            )?.use { c ->
+                if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null
             }
         }.getOrNull()
     }
 
-    private fun hasMediaReadPermission(): Boolean {
-        val sdk = Build.VERSION.SDK_INT
-        val hasStandard = if (sdk >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.READ_MEDIA_VIDEO
-            ) == PackageManager.PERMISSION_GRANTED
-        } else {
-            ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.READ_EXTERNAL_STORAGE
-            ) == PackageManager.PERMISSION_GRANTED
-        }
-        val hasAllFiles = sdk >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()
-        return hasStandard || hasAllFiles
-    }
-
-    private fun requestMediaPermissions(onResult: (Boolean) -> Unit) {
-        onPermissionResultCallback = onResult
-        val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            arrayOf(Manifest.permission.READ_MEDIA_VIDEO)
-        } else {
-            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-        }
-        mediaPermissionLauncher.launch(permissions)
-    }
-
-    private fun openAppPermissionSettings() {
-        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-            data = Uri.fromParts("package", packageName, null)
-        }
-        runCatching { startActivity(intent) }
-    }
-
-    private fun launchMediaItem(item: MediaItem, seriesEpisodes: List<MediaItem>? = null) {
-        val intent = Intent(this, PlayerActivity::class.java).apply {
-            action = Intent.ACTION_VIEW
-            setDataAndType(Uri.parse(item.uriString), "video/*")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            putExtra("title", item.tmdb?.title ?: item.displayTitle)
-            if (!seriesEpisodes.isNullOrEmpty() && seriesEpisodes.size > 1) {
-                val uris = ArrayList<Uri>(seriesEpisodes.map { Uri.parse(it.uriString) })
-                val idx = seriesEpisodes.indexOfFirst { it.uriString == item.uriString }.coerceAtLeast(0)
-                putParcelableArrayListExtra("playlist", uris)
-                putExtra("playlist_index", idx)
+    fun buildShareUri(context: Context, item: MediaItem): Uri {
+        val uri = Uri.parse(item.uriString)
+        if (uri.scheme == "file") {
+            val file = uri.path?.let { File(it) }
+            if (file != null && file.exists()) {
+                return runCatching {
+                    FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+                }.getOrDefault(uri)
             }
         }
-        runCatching { startActivity(intent) }
+        return uri
     }
 
-    private fun openInFileExplorer(item: MediaItem) {
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(Uri.parse(item.uriString), "video/*")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    fun renameMediaFile(
+        context: Context,
+        item: MediaItem,
+        newStemName: String
+    ): Pair<Boolean, String?> {
+        val trimmed = newStemName.trim()
+        if (trimmed.isBlank()) return false to null
+
+        val ext = item.fileName.substringAfterLast('.', "")
+        val finalName = if (ext.isNotBlank() && !trimmed.endsWith(".$ext", ignoreCase = true)) {
+            "$trimmed.$ext"
+        } else {
+            trimmed
         }
-        runCatching { startActivity(Intent.createChooser(intent, "Open with")) }
-    }
 
-    private fun openPlayerSettings() {
-        runCatching {
-            val intent = Intent(this, MainActivity::class.java).apply {
-                putExtra("open_preferences", true)
+        val uri = Uri.parse(item.uriString)
+        val realPath = resolveRealPath(context, item.uriString)
+        if (!realPath.isNullOrBlank()) {
+            val oldFile = File(realPath)
+            val parent = oldFile.parentFile
+            if (oldFile.exists() && parent != null) {
+                val newFile = File(parent, finalName)
+                if (newFile.exists()) return false to null
+                val renamed = oldFile.renameTo(newFile)
+                if (renamed) {
+                    runCatching {
+                        MediaScannerConnection.scanFile(
+                            context,
+                            arrayOf(oldFile.absolutePath, newFile.absolutePath),
+                            null,
+                            null
+                        )
+                    }
+                    val newUriStr = if (uri.scheme == "file") Uri.fromFile(newFile).toString() else item.uriString
+                    UltraPrefsStore(context).apply {
+                        moveProgressKey(item.uriString, newUriStr)
+                        moveManualOverrideKey("movie:${item.uriString}", "movie:$newUriStr")
+                    }
+                    return true to newUriStr
+                }
             }
-            startActivity(intent)
         }
+
+        if (uri.scheme == "content") {
+            val updated = runCatching {
+                val values = ContentValues().apply {
+                    put(MediaStore.Video.Media.DISPLAY_NAME, finalName)
+                }
+                context.contentResolver.update(uri, values, null, null) > 0
+            }.getOrDefault(false)
+            if (updated) return true to item.uriString
+        }
+        return false to null
+    }
+
+    fun deleteMediaFile(context: Context, item: MediaItem): Boolean {
+        val uri = Uri.parse(item.uriString)
+        var deleted = false
+
+        val realPath = resolveRealPath(context, item.uriString)
+        if (!realPath.isNullOrBlank()) {
+            val file = File(realPath)
+            if (file.exists()) {
+                deleted = runCatching { file.delete() }.getOrDefault(false)
+                if (deleted) {
+                    runCatching {
+                        MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), null, null)
+                    }
+                }
+            }
+        }
+
+        if (!deleted && uri.scheme == "content") {
+            deleted = runCatching {
+                context.contentResolver.delete(uri, null, null) > 0
+            }.getOrDefault(false)
+        } else if (deleted && uri.scheme == "content") {
+            runCatching { context.contentResolver.delete(uri, null, null) }
+        }
+
+        if (deleted) {
+            UltraPrefsStore(context).apply {
+                resetProgress(item.uriString)
+                clearManualOverride("movie:${item.uriString}")
+            }
+        }
+        return deleted
+    }
+
+    suspend fun scanLibrary(
+        context: Context,
+        enrichWithTmdb: Boolean = true,
+        maxTmdbLookups: Int = 50,
+        hideNonMediaClips: Boolean = true,
+        requireMetadata: Boolean = true,
+        mpvPlaybackStates: List<PlaybackStateEntity> = emptyList(),
+        deepScan: Boolean = enrichWithTmdb
+    ): UltraLibraryState = withContext(Dispatchers.IO) {
+        try {
+            val prefsStore = UltraPrefsStore(context)
+            val overrides = prefsStore.getAllManualOverrides()
+            val localProgressMap = prefsStore.getAllProgress()
+            val customFolders = prefsStore.getCustomFolders()
+            val mpvStateMap = mpvPlaybackStates.associateBy { it.mediaTitle }
+            val cachedTmdb = loadTmdbCache(context)
+
+            val mediaStoreScanned = queryMediaStore(context, hideNonMediaClips)
+            val rawScanned = if (deepScan) {
+                val deepScanned = queryDeepFilesystem(
+                    customFolders = customFolders,
+                    hideNonMediaClips = hideNonMediaClips,
+                    existingPaths = mediaStoreScanned.mapNotNull { it.stablePath?.lowercase(Locale.ROOT) }.toHashSet()
+                )
+                mediaStoreScanned + deepScanned
+            } else {
+                mediaStoreScanned
+            }
+
+            if (rawScanned.isEmpty()) {
+                return@withContext UltraLibraryState(
+                    isLoading = false,
+                    movies = emptyList(),
+                    series = emptyList(),
+                    continueWatching = emptyList(),
+                    watchlistKeys = emptySet(),
+                    errorMessage = null
+                )
+            }
+
+            val withLocalState = rawScanned.map { scanned ->
+                val item = scanned.item
+                val syncedProgress = resolveSyncedProgress(
+                    item = item,
+                    stablePath = scanned.stablePath,
+                    localProgress = localProgressMap[item.uriString],
+                    mpvStateMap = mpvStateMap
+                )
+                val overrideMeta = findOverride(item, overrides)
+                val cacheKey = buildCacheKey(item)
+                val fallbackMeta = overrideMeta ?: cachedTmdb[cacheKey]
+                item.copy(
+                    progress = syncedProgress,
+                    tmdb = fallbackMeta
+                )
+            }
+
+            val enrichedItems = if (enrichWithTmdb) {
+                enrichMetadata(context, withLocalState, cachedTmdb, maxTmdbLookups)
+            } else {
+                withLocalState
+            }
+
+            val strictMetaFilter = enrichWithTmdb && requireMetadata
+
+            val movies = enrichedItems
+                .filter { item ->
+                    item.kind == MediaKind.MOVIE &&
+                        (!hideNonMediaClips || !isNonMediaClip(item)) &&
+                        (!strictMetaFilter || item.tmdb != null)
+                }
+                .sortedBy { (it.tmdb?.title ?: it.displayTitle).lowercase(Locale.ROOT) }
+
+            val series = buildSeriesGroups(enrichedItems, overrides)
+                .filter { group -> !strictMetaFilter || group.tmdb != null }
+
+            val matchedSeriesKeys = series.map { it.key }.toHashSet()
+
+            val continueWatching = enrichedItems
+                .filter { item ->
+                    item.kind != MediaKind.OTHER &&
+                        item.progress?.isInProgress == true &&
+                        (!strictMetaFilter || item.tmdb != null || item.seriesKey in matchedSeriesKeys)
+                }
+                .sortedByDescending { it.progress?.lastPlayedEpochMs ?: 0L }
+
+            UltraLibraryState(
+                isLoading = false,
+                movies = movies,
+                series = series,
+                continueWatching = continueWatching,
+                watchlistKeys = emptySet(),
+                errorMessage = null
+            )
+        } catch (e: Exception) {
+            UltraLibraryState(
+                isLoading = false,
+                movies = emptyList(),
+                series = emptyList(),
+                continueWatching = emptyList(),
+                watchlistKeys = emptySet(),
+                errorMessage = e.message ?: "Failed to scan local library"
+            )
+        }
+    }
+
+    private fun queryDeepFilesystem(
+        customFolders: List<String>,
+        hideNonMediaClips: Boolean,
+        existingPaths: HashSet<String>
+    ): List<ScannedRawItem> {
+        val storageRoot = Environment.getExternalStorageDirectory()
+        val roots = linkedSetOf<File>()
+
+        customFolders.forEach { path ->
+            val dir = File(path)
+            if (dir.exists() && dir.isDirectory && dir.canRead()) {
+                roots.add(dir)
+            }
+        }
+
+        defaultDeepScanFolders.forEach { folderName ->
+            val dir = File(storageRoot, folderName)
+            if (dir.exists() && dir.isDirectory && dir.canRead()) {
+                roots.add(dir)
+            }
+        }
+
+        val items = mutableListOf<ScannedRawItem>()
+        val rootAbs = storageRoot.absolutePath.trimEnd('/')
+
+        for (root in roots) {
+            val isCustomRoot = customFolders.any { root.absolutePath.startsWith(it, ignoreCase = true) }
+            runCatching {
+                root.walkTopDown()
+                    .maxDepth(8)
+                    .onEnter { dir ->
+                        val name = dir.name
+                        val absLower = dir.absolutePath.lowercase(Locale.ROOT)
+                        when {
+                            name.startsWith(".") -> false
+                            absLower.contains("/android/data") || absLower.contains("/android/obb") -> false
+                            File(dir, ".nomedia").exists() && !isCustomRoot -> false
+                            else -> true
+                        }
+                    }
+                    .forEach { file ->
+                        if (!file.isFile) return@forEach
+                        val ext = file.extension.lowercase(Locale.ROOT)
+                        if (ext !in videoExtensions) return@forEach
+
+                        val absPath = file.absolutePath
+                        val absKey = absPath.lowercase(Locale.ROOT)
+                        if (!existingPaths.add(absKey)) return@forEach
+
+                        val relativePath = absPath
+                            .removePrefix(rootAbs)
+                            .trimStart('/')
+                            .substringBeforeLast('/', "")
+
+                        if (!isCustomRoot && hideNonMediaClips &&
+                            (isExcludedPath(relativePath) || isCameraOrJunkName(file.name))
+                        ) {
+                            return@forEach
+                        }
+
+                        val fileUri = Uri.fromFile(file).toString()
+                        val built = buildRawItem(
+                            id = absKey.hashCode().toLong().and(0x7fffffffL).toString(),
+                            uriString = fileUri,
+                            fileName = file.name,
+                            sizeBytes = file.length().coerceAtLeast(0L),
+                            durationMs = 0L,
+                            relativePath = relativePath,
+                            stablePath = absPath
+                        )
+                        items += built
+                    }
+            }
+        }
+        return items
+    }
+
+    private fun buildRawItem(
+        id: String,
+        uriString: String,
+        fileName: String,
+        sizeBytes: Long,
+        durationMs: Long,
+        relativePath: String,
+        stablePath: String?
+    ): ScannedRawItem {
+        val folderName = extractMeaningfulFolder(relativePath)
+        val seMatch = seasonEpisodeRegex.find(fileName)
+        val epMatch = if (seMatch == null) episodeOnlyRegex.find(fileName) else null
+
+        val season = seMatch?.let {
+            (it.groupValues[1].ifEmpty { it.groupValues[3] }).toIntOrNull()
+        }
+        val episode = when {
+            seMatch != null -> (seMatch.groupValues[2].ifEmpty { seMatch.groupValues[4] }).toIntOrNull()
+            epMatch != null -> epMatch.groupValues[1].toIntOrNull()
+            else -> null
+        }
+
+        val isSeries = season != null ||
+            episode != null ||
+            (folderName != null && seriesFolderRegex.containsMatchIn(folderName))
+
+        val kind = when {
+            isCameraOrJunkName(fileName) -> MediaKind.OTHER
+            isSeries -> MediaKind.SERIES_EPISODE
+            else -> MediaKind.MOVIE
+        }
+
+        val title = cleanTitle(fileName).ifBlank { fileName.substringBeforeLast('.', fileName) }
+
+        val seriesKey = if (isSeries) {
+            val base = folderName?.let { cleanTitle(it) }
+                ?.takeIf { it.isNotBlank() }
+                ?: title
+            base.lowercase(Locale.ROOT)
+                .replace(Regex("""[^a-z0-9]+"""), "_")
+                .trim('_')
+                .ifBlank { "series_$id" }
+        } else {
+            null
+        }
+
+        return ScannedRawItem(
+            item = MediaItem(
+                id = id,
+                uriString = uriString,
+                fileName = fileName,
+                displayTitle = title,
+                kind = kind,
+                sizeBytes = sizeBytes,
+                durationMs = durationMs,
+                seriesKey = seriesKey,
+                seasonNumber = season,
+                episodeNumber = episode
+            ),
+            stablePath = stablePath
+        )
+    }
+
+    private fun resolveSyncedProgress(
+        item: MediaItem,
+        stablePath: String?,
+        localProgress: PlaybackProgress?,
+        mpvStateMap: Map<String, PlaybackStateEntity>
+    ): PlaybackProgress? {
+        val identifier = stablePath?.takeIf { it.isNotBlank() }?.let { path ->
+            runCatching { MediaIdentifier.forLocalPath(path) }.getOrNull()
+        }
+        val mpvState = (identifier?.let { mpvStateMap[it] })
+            ?: mpvStateMap[item.fileName]
+            ?: mpvStateMap[item.displayTitle]
+
+        if (mpvState == null) return localProgress
+
+        val mpvPosMs = mpvState.lastPosition.coerceAtLeast(0).toLong() * 1000L
+        val mpvTotalSec = (mpvState.lastPosition + mpvState.timeRemaining).coerceAtLeast(0)
+        val durationMs = (mpvTotalSec.toLong() * 1000L).takeIf { it > 0L }
+            ?: item.durationMs.takeIf { it > 0L }
+            ?: localProgress?.durationMs
+            ?: 0L
+
+        val completed = when {
+            localProgress?.completed == true -> true
+            mpvState.hasBeenWatched -> true
+            else -> false
+        }
+
+        if (mpvPosMs <= 0L && !completed) {
+            return localProgress
+        }
+
+        return PlaybackProgress(
+            uriString = item.uriString,
+            positionMs = if (completed && durationMs > 0L) durationMs else mpvPosMs,
+            durationMs = durationMs,
+            completed = completed,
+            lastPlayedEpochMs = localProgress?.lastPlayedEpochMs?.takeIf { it > 0L }
+                ?: System.currentTimeMillis()
+        )
+    }
+
+    private fun buildCacheKey(item: MediaItem): String {
+        val query = if (item.kind == MediaKind.SERIES_EPISODE && !item.seriesKey.isNullOrBlank()) {
+            buildSearchQuery(item.seriesKey.replace('_', ' '))
+        } else {
+            buildSearchQuery(item.displayTitle)
+        }
+        val prefix = if (item.kind == MediaKind.SERIES_EPISODE) "tv" else "movie"
+        return "$prefix:${query.lowercase(Locale.ROOT)}"
+    }
+
+    private fun findOverride(item: MediaItem, overrides: Map<String, TmdbMeta>): TmdbMeta? {
+        overrides["movie:${item.uriString}"]?.let { return it }
+        val sKey = item.seriesKey
+        if (!sKey.isNullOrBlank()) {
+            overrides["tv:$sKey"]?.let { return it }
+        }
+        return null
+    }
+
+    private fun isExcludedPath(relativePath: String): Boolean {
+        val normalized = relativePath.trim().lowercase(Locale.ROOT)
+        return normalized.isNotBlank() && excludedFolderRegex.containsMatchIn(normalized)
+    }
+
+    private fun isCameraOrJunkName(fileName: String): Boolean {
+        val trimmed = fileName.trim()
+        if (cameraClipRegex.matches(trimmed)) return true
+        val stem = trimmed.substringBeforeLast('.', trimmed)
+        return randomHashNameRegex.matches(stem)
+    }
+
+    private fun isNonMediaClip(item: MediaItem): Boolean {
+        if (item.kind == MediaKind.OTHER) return true
+        if (isCameraOrJunkName(item.fileName)) return true
+        val stem = item.fileName.substringBeforeLast('.', item.fileName).trim()
+        return item.durationMs in 1L until 180_000L && item.tmdb == null && !yearRegex.containsMatchIn(stem)
+    }
+
+    private fun queryMediaStore(context: Context, hideNonMediaClips: Boolean): List<ScannedRawItem> {
+        val collection: Uri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        val projection = arrayOf(
+            MediaStore.Video.Media._ID,
+            MediaStore.Video.Media.DISPLAY_NAME,
+            MediaStore.Video.Media.SIZE,
+            MediaStore.Video.Media.DURATION,
+            MediaStore.Video.Media.RELATIVE_PATH,
+            MediaStore.Video.Media.DATA
+        )
+        val sortOrder = "${MediaStore.Video.Media.DATE_ADDED} DESC"
+        val items = mutableListOf<ScannedRawItem>()
+        val storageRoot = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
+
+        context.contentResolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
+            val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
+            val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
+            val pathCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.RELATIVE_PATH)
+            val dataCol = cursor.getColumnIndex(MediaStore.Video.Media.DATA)
+
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(idCol)
+                val fileName = cursor.getString(nameCol) ?: continue
+                val sizeBytes = cursor.getLong(sizeCol).coerceAtLeast(0L)
+                val durationMs = cursor.getLong(durationCol).coerceAtLeast(0L)
+                val relativePath = cursor.getString(pathCol).orEmpty()
+                val dataPath = if (dataCol != -1) cursor.getString(dataCol) else null
+
+                if (hideNonMediaClips && (isExcludedPath(relativePath) || isCameraOrJunkName(fileName))) {
+                    continue
+                }
+
+                val stablePath = dataPath?.takeIf { it.isNotBlank() } ?: run {
+                    if (relativePath.isNotBlank()) {
+                        val rel = "$relativePath$fileName".trimStart('/')
+                        "$storageRoot/$rel"
+                    } else {
+                        null
+                    }
+                }
+
+                val contentUri = ContentUris.withAppendedId(collection, id)
+                items += buildRawItem(
+                    id = id.toString(),
+                    uriString = contentUri.toString(),
+                    fileName = fileName,
+                    sizeBytes = sizeBytes,
+                    durationMs = durationMs,
+                    relativePath = relativePath,
+                    stablePath = stablePath
+                )
+            }
+        }
+        return items
+    }
+
+    private suspend fun enrichMetadata(
+        context: Context,
+        items: List<MediaItem>,
+        cachedTmdb: LinkedHashMap<String, TmdbMeta>,
+        maxLookups: Int
+    ): List<MediaItem> {
+        val pendingByKey = LinkedHashMap<String, LookupRequest>()
+
+        for (item in items) {
+            if (pendingByKey.size >= maxLookups) break
+            if (item.kind == MediaKind.OTHER) continue
+            if (item.tmdb?.isManualOverride == true) continue
+
+            val query = if (item.kind == MediaKind.SERIES_EPISODE && !item.seriesKey.isNullOrBlank()) {
+                buildSearchQuery(item.seriesKey.replace('_', ' '))
+            } else {
+                buildSearchQuery(item.displayTitle)
+            }
+            if (query.isBlank()) continue
+
+            val cacheKey = "${if (item.kind == MediaKind.SERIES_EPISODE) "tv" else "movie"}:${query.lowercase(Locale.ROOT)}"
+            if (cachedTmdb.containsKey(cacheKey) || pendingByKey.containsKey(cacheKey)) continue
+
+            pendingByKey[cacheKey] = LookupRequest(
+                cacheKey = cacheKey,
+                query = query,
+                kind = item.kind,
+                sampleFileName = item.fileName
+            )
+        }
+
+        var cacheDirty = false
+        if (pendingByKey.isNotEmpty()) {
+            val semaphore = Semaphore(MAX_CONCURRENT_LOOKUPS)
+            val fetchedPairs = coroutineScope {
+                pendingByKey.values.map { req ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            val meta = fetchMetaForRequest(req)
+                            req.cacheKey to meta
+                        }
+                    }
+                }.awaitAll()
+            }
+
+            for ((key, meta) in fetchedPairs) {
+                if (meta != null) {
+                    cachedTmdb[key] = meta.copy(isManualOverride = false)
+                    cacheDirty = true
+                }
+            }
+        }
+
+        if (cacheDirty) {
+            saveTmdbCache(context, cachedTmdb)
+        }
+
+        return items.map { item ->
+            if (item.kind == MediaKind.OTHER || item.tmdb?.isManualOverride == true) {
+                item
+            } else {
+                val cacheKey = buildCacheKey(item)
+                val meta = cachedTmdb[cacheKey]
+                if (meta != null) item.copy(tmdb = meta) else item
+            }
+        }
+    }
+
+    private suspend fun fetchMetaForRequest(req: LookupRequest): TmdbMeta? {
+        var fetched = TmdbClient.searchMeta(query = req.query, kind = req.kind)
+        if (fetched == null || (fetched.posterPath.isNullOrBlank() && fetched.backdropPath.isNullOrBlank())) {
+            val noYearQuery = req.query.replace(yearRegex, " ").replace(Regex("""\s+"""), " ").trim()
+            if (noYearQuery.isNotBlank() && noYearQuery != req.query) {
+                val fallback = TmdbClient.searchMeta(query = noYearQuery, kind = req.kind)
+                if (fallback != null) fetched = fallback
+            }
+        }
+
+        val shouldTryAniList = req.kind == MediaKind.SERIES_EPISODE &&
+            (fetched == null || (fetched.posterPath.isNullOrBlank() && fetched.backdropPath.isNullOrBlank())) &&
+            (animeSignalRegex.containsMatchIn(req.query) || animeSignalRegex.containsMatchIn(req.sampleFileName))
+
+        if (shouldTryAniList) {
+            val aniQuery = req.query.replace(yearRegex, " ").replace(Regex("""\s+"""), " ").trim().ifBlank { req.query }
+            val aniMeta = AniListClient.searchAnimeMeta(aniQuery)
+            if (aniMeta != null) {
+                fetched = aniMeta
+            }
+        }
+        return fetched
+    }
+
+    private fun loadTmdbCache(context: Context): LinkedHashMap<String, TmdbMeta> {
+        val prefs = context.getSharedPreferences("mpvex_ultra_tmdb_cache", Context.MODE_PRIVATE)
+        val raw = prefs.getString("cache_json", null) ?: return LinkedHashMap()
+        return runCatching {
+            val root = JSONObject(raw)
+            val map = LinkedHashMap<String, TmdbMeta>()
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val obj = root.optJSONObject(k) ?: continue
+                val id = obj.optInt("id", Int.MIN_VALUE)
+                if (id == Int.MIN_VALUE) continue
+                val ratingRaw = if (obj.isNull("voteAverage")) Double.NaN else obj.optDouble("voteAverage", Double.NaN)
+                map[k] = TmdbMeta(
+                    id = id,
+                    title = obj.optString("title", ""),
+                    posterPath = obj.optString("posterPath").takeIf { it.isNotBlank() && it != "null" },
+                    backdropPath = obj.optString("backdropPath").takeIf { it.isNotBlank() && it != "null" },
+                    overview = obj.optString("overview").takeIf { it.isNotBlank() && it != "null" },
+                    voteAverage = ratingRaw.takeIf { !it.isNaN() && it > 0.0 },
+                    year = obj.optString("year").takeIf { it.isNotBlank() && it != "null" },
+                    isManualOverride = false
+                )
+            }
+            map
+        }.getOrElse { LinkedHashMap() }
+    }
+
+    private fun saveTmdbCache(context: Context, map: Map<String, TmdbMeta>) {
+        val root = JSONObject()
+        for ((k, meta) in map) {
+            val obj = JSONObject().apply {
+                put("id", meta.id)
+                put("title", meta.title)
+                put("posterPath", meta.posterPath ?: JSONObject.NULL)
+                put("backdropPath", meta.backdropPath ?: JSONObject.NULL)
+                put("overview", meta.overview ?: JSONObject.NULL)
+                if (meta.voteAverage != null) put("voteAverage", meta.voteAverage) else put("voteAverage", JSONObject.NULL)
+                put("year", meta.year ?: JSONObject.NULL)
+            }
+            root.put(k, obj)
+        }
+        context.getSharedPreferences("mpvex_ultra_tmdb_cache", Context.MODE_PRIVATE)
+            .edit()
+            .putString("cache_json", root.toString())
+            .apply()
+    }
+
+    private fun buildSeriesGroups(
+        items: List<MediaItem>,
+        overrides: Map<String, TmdbMeta>
+    ): List<SeriesGroup> {
+        return items
+            .filter { it.kind == MediaKind.SERIES_EPISODE && !it.seriesKey.isNullOrBlank() }
+            .groupBy { it.seriesKey!! }
+            .map { (key, episodes) ->
+                val sorted = episodes.sortedWith(
+                    compareBy<MediaItem> { it.seasonNumber ?: Int.MAX_VALUE }
+                        .thenBy { it.episodeNumber ?: Int.MAX_VALUE }
+                        .thenBy { it.displayTitle }
+                )
+                val overrideMeta = overrides["tv:$key"]
+                val meta = overrideMeta ?: sorted.firstNotNullOfOrNull { it.tmdb }
+                val title = meta?.title
+                    ?: key.replace('_', ' ')
+                        .split(" ")
+                        .filter { it.isNotBlank() }
+                        .joinToString(" ") { token ->
+                            token.lowercase(Locale.ROOT)
+                                .replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString() }
+                        }
+
+                SeriesGroup(
+                    key = key,
+                    title = title,
+                    episodes = sorted.map { ep ->
+                        if (overrideMeta != null && ep.tmdb?.isManualOverride != true) {
+                            ep.copy(tmdb = overrideMeta)
+                        } else {
+                            ep
+                        }
+                    },
+                    tmdb = meta
+                )
+            }
+            .sortedBy { it.title.lowercase(Locale.ROOT) }
+    }
+
+    private fun extractMeaningfulFolder(relativePath: String): String? {
+        val parts = relativePath.split('/')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it.lowercase(Locale.ROOT) !in genericFolders }
+        return parts.lastOrNull()
     }
 }
