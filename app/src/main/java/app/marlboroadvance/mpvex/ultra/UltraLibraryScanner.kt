@@ -1,10 +1,14 @@
 package app.marlboroadvance.mpvex.ultra
 
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.content.FileProvider
 import app.marlboroadvance.mpvex.database.entities.PlaybackStateEntity
 import app.marlboroadvance.mpvex.utils.media.MediaIdentifier
 import kotlinx.coroutines.Dispatchers
@@ -15,11 +19,16 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
 import java.util.Locale
 
 object UltraLibraryScanner {
 
     private const val MAX_CONCURRENT_LOOKUPS = 5
+
+    private val videoExtensions = setOf(
+        "mp4", "mkv", "avi", "mov", "webm", "m4v", "wmv", "flv", "ts", "m2ts", "3gp", "mpg", "mpeg", "rmvb"
+    )
 
     private val seasonEpisodeRegex = Regex(
         pattern = """(?i)\b(?:s(\d{1,2})[._ -]?e(\d{1,3})|(\d{1,2})x(\d{1,3}))\b"""
@@ -107,6 +116,126 @@ object UltraLibraryScanner {
         return trimmedWords.joinToString(" ").trim()
     }
 
+    fun resolveRealPath(context: Context, uriString: String): String? {
+        val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return null
+        if (uri.scheme == "file") return uri.path
+        if (uri.scheme != "content") return null
+        return runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.Video.Media.DATA),
+                null,
+                null,
+                null
+            )?.use { c ->
+                if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null
+            }
+        }.getOrNull()
+    }
+
+    fun buildShareUri(context: Context, item: MediaItem): Uri {
+        val uri = Uri.parse(item.uriString)
+        if (uri.scheme == "file") {
+            val file = uri.path?.let { File(it) }
+            if (file != null && file.exists()) {
+                return runCatching {
+                    FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+                }.getOrDefault(uri)
+            }
+        }
+        return uri
+    }
+
+    fun renameMediaFile(
+        context: Context,
+        item: MediaItem,
+        newStemName: String
+    ): Pair<Boolean, String?> {
+        val trimmed = newStemName.trim()
+        if (trimmed.isBlank()) return false to null
+
+        val ext = item.fileName.substringAfterLast('.', "")
+        val finalName = if (ext.isNotBlank() && !trimmed.endsWith(".$ext", ignoreCase = true)) {
+            "$trimmed.$ext"
+        } else {
+            trimmed
+        }
+
+        val uri = Uri.parse(item.uriString)
+        val realPath = resolveRealPath(context, item.uriString)
+        if (!realPath.isNullOrBlank()) {
+            val oldFile = File(realPath)
+            val parent = oldFile.parentFile
+            if (oldFile.exists() && parent != null) {
+                val newFile = File(parent, finalName)
+                if (newFile.exists()) return false to null
+                val renamed = oldFile.renameTo(newFile)
+                if (renamed) {
+                    runCatching {
+                        MediaScannerConnection.scanFile(
+                            context,
+                            arrayOf(oldFile.absolutePath, newFile.absolutePath),
+                            null,
+                            null
+                        )
+                    }
+                    val newUriStr = if (uri.scheme == "file") Uri.fromFile(newFile).toString() else item.uriString
+                    UltraPrefsStore(context).apply {
+                        moveProgressKey(item.uriString, newUriStr)
+                        moveManualOverrideKey("movie:${item.uriString}", "movie:$newUriStr")
+                    }
+                    return true to newUriStr
+                }
+            }
+        }
+
+        // Fallback via MediaStore update
+        if (uri.scheme == "content") {
+            val updated = runCatching {
+                val values = ContentValues().apply {
+                    put(MediaStore.Video.Media.DISPLAY_NAME, finalName)
+                }
+                context.contentResolver.update(uri, values, null, null) > 0
+            }.getOrDefault(false)
+            if (updated) return true to item.uriString
+        }
+        return false to null
+    }
+
+    fun deleteMediaFile(context: Context, item: MediaItem): Boolean {
+        val uri = Uri.parse(item.uriString)
+        var deleted = false
+
+        val realPath = resolveRealPath(context, item.uriString)
+        if (!realPath.isNullOrBlank()) {
+            val file = File(realPath)
+            if (file.exists()) {
+                deleted = runCatching { file.delete() }.getOrDefault(false)
+                if (deleted) {
+                    runCatching {
+                        MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), null, null)
+                    }
+                }
+            }
+        }
+
+        if (!deleted && uri.scheme == "content") {
+            deleted = runCatching {
+                context.contentResolver.delete(uri, null, null) > 0
+            }.getOrDefault(false)
+        } else if (deleted && uri.scheme == "content") {
+            runCatching { context.contentResolver.delete(uri, null, null) }
+        }
+
+        if (deleted) {
+            UltraPrefsStore(context).apply {
+                resetProgress(item.uriString)
+                clearManualOverride("movie:${item.uriString}")
+            }
+        }
+        return deleted
+    }
+
     suspend fun scanLibrary(
         context: Context,
         enrichWithTmdb: Boolean = true,
@@ -119,10 +248,18 @@ object UltraLibraryScanner {
             val prefsStore = UltraPrefsStore(context)
             val overrides = prefsStore.getAllManualOverrides()
             val localProgressMap = prefsStore.getAllProgress()
+            val customFolders = prefsStore.getCustomFolders()
             val mpvStateMap = mpvPlaybackStates.associateBy { it.mediaTitle }
             val cachedTmdb = loadTmdbCache(context)
 
-            val rawScanned = queryMediaStore(context, hideNonMediaClips)
+            val mediaStoreScanned = queryMediaStore(context, hideNonMediaClips)
+            val deepScanned = queryDeepFilesystem(
+                customFolders = customFolders,
+                hideNonMediaClips = hideNonMediaClips,
+                existingPaths = mediaStoreScanned.mapNotNull { it.stablePath?.lowercase(Locale.ROOT) }.toHashSet()
+            )
+            val rawScanned = mediaStoreScanned + deepScanned
+
             if (rawScanned.isEmpty()) {
                 return@withContext UltraLibraryState(
                     isLoading = false,
@@ -198,6 +335,148 @@ object UltraLibraryScanner {
                 errorMessage = e.message ?: "Failed to scan local library"
             )
         }
+    }
+
+    private fun queryDeepFilesystem(
+        customFolders: List<String>,
+        hideNonMediaClips: Boolean,
+        existingPaths: HashSet<String>
+    ): List<ScannedRawItem> {
+        val storageRoot = Environment.getExternalStorageDirectory()
+        val roots = linkedSetOf<File>()
+        if (storageRoot.exists() && storageRoot.canRead()) {
+            roots.add(storageRoot)
+        }
+        customFolders.forEach { path ->
+            val dir = File(path)
+            if (dir.exists() && dir.isDirectory && dir.canRead()) {
+                roots.add(dir)
+            }
+        }
+
+        val items = mutableListOf<ScannedRawItem>()
+        val rootAbs = storageRoot.absolutePath.trimEnd('/')
+
+        for (root in roots) {
+            val isCustomRoot = customFolders.any { root.absolutePath.startsWith(it, ignoreCase = true) }
+            runCatching {
+                root.walkTopDown()
+                    .onEnter { dir ->
+                        val name = dir.name
+                        val absLower = dir.absolutePath.lowercase(Locale.ROOT)
+                        when {
+                            name.startsWith(".") -> false
+                            absLower.contains("/android/data") || absLower.contains("/android/obb") -> false
+                            File(dir, ".nomedia").exists() && !isCustomRoot -> false
+                            else -> true
+                        }
+                    }
+                    .forEach { file ->
+                        if (!file.isFile) return@forEach
+                        val ext = file.extension.lowercase(Locale.ROOT)
+                        if (ext !in videoExtensions) return@forEach
+
+                        val absPath = file.absolutePath
+                        val absKey = absPath.lowercase(Locale.ROOT)
+                        if (!existingPaths.add(absKey)) return@forEach
+
+                        val relativePath = absPath
+                            .removePrefix(rootAbs)
+                            .trimStart('/')
+                            .substringBeforeLast('/', "")
+
+                        if (!isCustomRoot && hideNonMediaClips &&
+                            (isExcludedPath(relativePath) || isCameraOrJunkName(file.name))
+                        ) {
+                            return@forEach
+                        }
+
+                        val durationMs = runCatching {
+                            val mmr = MediaMetadataRetriever()
+                            mmr.setDataSource(absPath)
+                            val dur = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                            mmr.release()
+                            dur
+                        }.getOrDefault(0L)
+
+                        val fileUri = Uri.fromFile(file).toString()
+                        val built = buildRawItem(
+                            id = absKey.hashCode().toLong().and(0x7fffffffL).toString(),
+                            uriString = fileUri,
+                            fileName = file.name,
+                            sizeBytes = file.length().coerceAtLeast(0L),
+                            durationMs = durationMs.coerceAtLeast(0L),
+                            relativePath = relativePath,
+                            stablePath = absPath
+                        )
+                        items += built
+                    }
+            }
+        }
+        return items
+    }
+
+    private fun buildRawItem(
+        id: String,
+        uriString: String,
+        fileName: String,
+        sizeBytes: Long,
+        durationMs: Long,
+        relativePath: String,
+        stablePath: String?
+    ): ScannedRawItem {
+        val folderName = extractMeaningfulFolder(relativePath)
+        val seMatch = seasonEpisodeRegex.find(fileName)
+        val epMatch = if (seMatch == null) episodeOnlyRegex.find(fileName) else null
+
+        val season = seMatch?.let {
+            (it.groupValues[1].ifEmpty { it.groupValues[3] }).toIntOrNull()
+        }
+        val episode = when {
+            seMatch != null -> (seMatch.groupValues[2].ifEmpty { seMatch.groupValues[4] }).toIntOrNull()
+            epMatch != null -> epMatch.groupValues[1].toIntOrNull()
+            else -> null
+        }
+
+        val isSeries = season != null ||
+            episode != null ||
+            (folderName != null && seriesFolderRegex.containsMatchIn(folderName))
+
+        val kind = when {
+            isCameraOrJunkName(fileName) -> MediaKind.OTHER
+            isSeries -> MediaKind.SERIES_EPISODE
+            else -> MediaKind.MOVIE
+        }
+
+        val title = cleanTitle(fileName).ifBlank { fileName.substringBeforeLast('.', fileName) }
+
+        val seriesKey = if (isSeries) {
+            val base = folderName?.let { cleanTitle(it) }
+                ?.takeIf { it.isNotBlank() }
+                ?: title
+            base.lowercase(Locale.ROOT)
+                .replace(Regex("""[^a-z0-9]+"""), "_")
+                .trim('_')
+                .ifBlank { "series_$id" }
+        } else {
+            null
+        }
+
+        return ScannedRawItem(
+            item = MediaItem(
+                id = id,
+                uriString = uriString,
+                fileName = fileName,
+                displayTitle = title,
+                kind = kind,
+                sizeBytes = sizeBytes,
+                durationMs = durationMs,
+                seriesKey = seriesKey,
+                seasonNumber = season,
+                episodeNumber = episode
+            ),
+            stablePath = stablePath
+        )
     }
 
     private fun resolveSyncedProgress(
@@ -324,57 +603,13 @@ object UltraLibraryScanner {
                 }
 
                 val contentUri = ContentUris.withAppendedId(collection, id)
-                val folderName = extractMeaningfulFolder(relativePath)
-
-                val seMatch = seasonEpisodeRegex.find(fileName)
-                val epMatch = if (seMatch == null) episodeOnlyRegex.find(fileName) else null
-
-                val season = seMatch?.let {
-                    (it.groupValues[1].ifEmpty { it.groupValues[3] }).toIntOrNull()
-                }
-                val episode = when {
-                    seMatch != null -> (seMatch.groupValues[2].ifEmpty { seMatch.groupValues[4] }).toIntOrNull()
-                    epMatch != null -> epMatch.groupValues[1].toIntOrNull()
-                    else -> null
-                }
-
-                val isSeries = season != null ||
-                    episode != null ||
-                    (folderName != null && seriesFolderRegex.containsMatchIn(folderName))
-
-                val kind = when {
-                    isCameraOrJunkName(fileName) -> MediaKind.OTHER
-                    isSeries -> MediaKind.SERIES_EPISODE
-                    else -> MediaKind.MOVIE
-                }
-
-                val title = cleanTitle(fileName).ifBlank { fileName.substringBeforeLast('.', fileName) }
-
-                val seriesKey = if (isSeries) {
-                    val base = folderName?.let { cleanTitle(it) }
-                        ?.takeIf { it.isNotBlank() }
-                        ?: title
-                    base.lowercase(Locale.ROOT)
-                        .replace(Regex("""[^a-z0-9]+"""), "_")
-                        .trim('_')
-                        .ifBlank { "series_$id" }
-                } else {
-                    null
-                }
-
-                items += ScannedRawItem(
-                    item = MediaItem(
-                        id = id.toString(),
-                        uriString = contentUri.toString(),
-                        fileName = fileName,
-                        displayTitle = title,
-                        kind = kind,
-                        sizeBytes = sizeBytes,
-                        durationMs = durationMs,
-                        seriesKey = seriesKey,
-                        seasonNumber = season,
-                        episodeNumber = episode
-                    ),
+                items += buildRawItem(
+                    id = id.toString(),
+                    uriString = contentUri.toString(),
+                    fileName = fileName,
+                    sizeBytes = sizeBytes,
+                    durationMs = durationMs,
+                    relativePath = relativePath,
                     stablePath = stablePath
                 )
             }
