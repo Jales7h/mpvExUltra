@@ -7,6 +7,11 @@ import android.graphics.Rect
 import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,6 +35,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,6 +65,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -74,6 +81,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -85,13 +93,17 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.random.Random
 
 private val UltraBlack = Color(0xFF000000)
 private val UltraSurface = Color(0xFF111217)
@@ -103,14 +115,90 @@ private val UltraGold = Color(0xFFF5C518)
 private val UltraTextPrimary = Color(0xFFFFFFFF)
 private val UltraTextMuted = Color(0xFFD2D4DE)
 
-private fun resolvePresetAccent(mode: String): Color = when (mode) {
-    "cyan" -> UltraCyan
-    "violet" -> Color(0xFFC04CFF)
-    "gold" -> Color(0xFFFFD426)
-    "rose" -> Color(0xFFFF3B7F)
-    "emerald" -> Color(0xFF1DF28A)
-    "blue" -> Color(0xFF3B9CFF)
-    else -> UltraCyan
+internal data class AccentPresetOption(
+    val key: String,
+    val label: String,
+    val swatch: Color
+)
+
+internal val ultraAccentPresets = listOf(
+    AccentPresetOption("adaptive", "Auto", UltraCyan),
+    AccentPresetOption("cyan", "Cyan", Color(0xFF26D0E8)),
+    AccentPresetOption("violet", "Violet", Color(0xFFC04CFF)),
+    AccentPresetOption("gold", "Gold", Color(0xFFFFD426)),
+    AccentPresetOption("rose", "Rose", Color(0xFFFF3B7F)),
+    AccentPresetOption("emerald", "Emerald", Color(0xFF1DF28A)),
+    AccentPresetOption("blue", "Blue", Color(0xFF3B9CFF)),
+    AccentPresetOption("red", "Red", Color(0xFFFF2E43)),
+    AccentPresetOption("orange", "Orange", Color(0xFFFF7A18)),
+    AccentPresetOption("lime", "Lime", Color(0xFFA3FF12)),
+    AccentPresetOption("magenta", "Magenta", Color(0xFFFF2CF5)),
+    AccentPresetOption("teal", "Teal", Color(0xFF00F5D4))
+)
+
+internal fun resolvePresetAccent(mode: String): Color =
+    ultraAccentPresets.firstOrNull { it.key == mode }?.swatch ?: UltraCyan
+
+internal data class UltraThemePalette(
+    val bgTop: Color,
+    val bgMid: Color,
+    val bgBottom: Color,
+    val cardSurface: Color,
+    val glassBar: Color,
+    val borderTint: Color
+)
+
+internal fun deriveUltraThemePalette(accent: Color, glowIntensity: Int): UltraThemePalette {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(accent.toArgb(), hsv)
+    val hue = hsv[0]
+    val isYellowGreen = hue in 42f..170f
+    val hueDim = if (isYellowGreen) 0.80f else 1.0f
+
+    val baseVal = when (glowIntensity.coerceIn(1, 3)) {
+        1 -> 0.17f * hueDim
+        3 -> 0.42f * hueDim
+        else -> 0.30f * hueDim
+    }
+    val baseSat = when (glowIntensity.coerceIn(1, 3)) {
+        1 -> 0.56f
+        3 -> 0.74f
+        else -> 0.68f
+    }
+
+    val bgTop = Color(
+        android.graphics.Color.HSVToColor(
+            floatArrayOf(
+                hue,
+                (baseSat * 1.04f).coerceAtMost(0.84f),
+                (baseVal * 1.14f).coerceAtMost(0.47f)
+            )
+        )
+    )
+    val bgMid = Color(
+        android.graphics.Color.HSVToColor(floatArrayOf(hue, baseSat, baseVal))
+    )
+    val bgBottom = Color(
+        android.graphics.Color.HSVToColor(
+            floatArrayOf(
+                (hue + 14f) % 360f,
+                (baseSat * 0.96f).coerceAtMost(0.80f),
+                (baseVal * 0.70f).coerceAtLeast(0.09f)
+            )
+        )
+    )
+    val cardSurface = lerp(Color(0xFF13141B), bgTop, 0.46f)
+    val glassBar = lerp(Color(0xFF181922), bgMid, 0.72f).copy(alpha = 0.90f)
+    val borderTint = lerp(Color.White, accent, 0.52f).copy(alpha = 0.24f)
+
+    return UltraThemePalette(
+        bgTop = bgTop,
+        bgMid = bgMid,
+        bgBottom = bgBottom,
+        cardSurface = cardSurface,
+        glassBar = glassBar,
+        borderTint = borderTint
+    )
 }
 
 private object HeroColorExtractor {
@@ -206,7 +294,7 @@ private object HeroColorExtractor {
                 ).toFloat()
                 if (avgHue < 0f) avgHue += 360f
 
-                val boostedSat = (bucketSatSum[bestBucket] / maxWeight).coerceIn(0.68f, 0.94f)
+                val boostedSat = (bucketSatSum[bestBucket] / maxWeight).coerceIn(0.72f, 0.95f)
                 val neonRgb = android.graphics.Color.HSVToColor(floatArrayOf(avgHue, boostedSat, 1.0f))
                 Color(neonRgb)
             }.getOrNull()
@@ -221,12 +309,14 @@ private object HeroColorExtractor {
 }
 
 private sealed interface HeroEntry {
+    val uniqueKey: String
     val title: String
     val overview: String
     val backdropUrl: String?
     val eyebrow: String
 
     data class MovieEntry(val item: MediaItem) : HeroEntry {
+        override val uniqueKey: String get() = "m_${item.id}"
         override val title: String get() = item.tmdb?.title ?: item.displayTitle
         override val overview: String get() = item.tmdb?.overview.orEmpty()
         override val backdropUrl: String?
@@ -236,6 +326,7 @@ private sealed interface HeroEntry {
     }
 
     data class SeriesEntry(val group: SeriesGroup) : HeroEntry {
+        override val uniqueKey: String get() = "s_${group.key}"
         override val title: String get() = group.tmdb?.title ?: group.title
         override val overview: String get() = group.tmdb?.overview.orEmpty()
         override val backdropUrl: String?
@@ -253,6 +344,9 @@ fun UltraLibraryScreen(
     adaptiveColorEnabled: Boolean = true,
     accentThemeMode: String = "adaptive",
     glowIntensity: Int = 2,
+    heroSessionSeed: Long = remember { Random.nextLong() },
+    initialAccentColor: Color = UltraCyan,
+    onAccentColorChanged: (Color) -> Unit = {},
     onSelectTab: (Int) -> Unit,
     onOpenMovie: (MediaItem) -> Unit,
     onPlayMedia: (MediaItem) -> Unit,
@@ -262,65 +356,204 @@ fun UltraLibraryScreen(
     onRescan: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
-    var extractedHeroColor by remember { mutableStateOf(UltraCyan) }
+    val heroColors = remember { mutableStateMapOf<String, Color>() }
     val safeCols = gridColumns.coerceIn(2, 3)
     val safeGlowLevel = glowIntensity.coerceIn(1, 3)
 
-    val targetAccent = remember(adaptiveColorEnabled, accentThemeMode, extractedHeroColor) {
-        when {
-            !adaptiveColorEnabled -> UltraCyan
-            accentThemeMode == "adaptive" -> extractedHeroColor
-            else -> resolvePresetAccent(accentThemeMode)
+    // Build full candidate pool and shuffle once per app launch session (stable across watched toggles)
+    val heroCandidates = remember(state.continueWatching, state.movies, state.series) {
+        val map = LinkedHashMap<String, HeroEntry>()
+        state.continueWatching.forEach { map.putIfAbsent("m_${it.id}", HeroEntry.MovieEntry(it)) }
+        state.movies.forEach { map.putIfAbsent("m_${it.id}", HeroEntry.MovieEntry(it)) }
+        state.series.forEach { map.putIfAbsent("s_${it.key}", HeroEntry.SeriesEntry(it)) }
+        val all = map.values.toList()
+        val withArt = all.filter { !it.backdropUrl.isNullOrBlank() }
+        if (withArt.isNotEmpty()) withArt else all
+    }
+    val sortedCandidateKeys = remember(heroCandidates) {
+        heroCandidates.map { it.uniqueKey }.sorted()
+    }
+    val heroOrderKeys = remember(sortedCandidateKeys, heroSessionSeed) {
+        sortedCandidateKeys.shuffled(Random(heroSessionSeed)).take(6)
+    }
+    val heroItems = remember(heroCandidates, heroOrderKeys) {
+        val lookup = heroCandidates.associateBy { it.uniqueKey }
+        heroOrderKeys.mapNotNull { lookup[it] }
+    }
+
+    val heroPagerState = rememberPagerState(pageCount = { heroItems.size.coerceAtLeast(1) })
+    val extractFromBanner = adaptiveColorEnabled && accentThemeMode == "adaptive"
+    val heroUrls = remember(heroItems) { heroItems.mapNotNull { it.backdropUrl }.distinct() }
+
+    // Pre-extract ALL hero banner colors in parallel right away so swipes & auto-scrolls have zero delay
+    LaunchedEffect(heroUrls, extractFromBanner) {
+        if (!extractFromBanner || heroUrls.isEmpty()) return@LaunchedEffect
+        coroutineScope {
+            heroUrls.forEach { url ->
+                val cached = HeroColorExtractor.getCached(url)
+                if (cached != null) {
+                    heroColors[url] = cached
+                } else {
+                    async {
+                        val extracted = HeroColorExtractor.extractGlowColor(context, url)
+                        heroColors[url] = extracted
+                    }
+                }
+            }
         }
+    }
+
+    // Continuous motion interpolation synced to live pager swipe / smooth 1.2s scroll
+    val currentPage = if (heroItems.isEmpty()) 0 else heroPagerState.currentPage.coerceIn(0, heroItems.lastIndex)
+    val pageOffset = if (heroItems.size <= 1) 0f else heroPagerState.currentPageOffsetFraction
+    val neighborPage = when {
+        heroItems.isEmpty() -> 0
+        pageOffset > 0f -> (currentPage + 1).coerceAtMost(heroItems.lastIndex)
+        pageOffset < 0f -> (currentPage - 1).coerceAtLeast(0)
+        else -> currentPage
+    }
+
+    val fallbackAdaptive = if (initialAccentColor != UltraCyan) initialAccentColor else UltraCyan
+    val currentPageColor = heroItems.getOrNull(currentPage)?.backdropUrl?.let {
+        heroColors[it] ?: HeroColorExtractor.getCached(it)
+    } ?: fallbackAdaptive
+    val neighborPageColor = heroItems.getOrNull(neighborPage)?.backdropUrl?.let {
+        heroColors[it] ?: HeroColorExtractor.getCached(it)
+    } ?: currentPageColor
+    val easedPageBlend = FastOutSlowInEasing.transform(abs(pageOffset).coerceIn(0f, 1f))
+    val liveHeroAccent = lerp(currentPageColor, neighborPageColor, easedPageBlend)
+
+    val targetAccent = when {
+        !adaptiveColorEnabled -> UltraCyan
+        accentThemeMode == "adaptive" -> liveHeroAccent
+        else -> resolvePresetAccent(accentThemeMode)
+    }
+
+    // Notify Activity when the settled target accent shifts so Settings inherits the exact live color
+    LaunchedEffect(targetAccent) {
+        onAccentColorChanged(targetAccent)
     }
 
     val animatedAccent by animateColorAsState(
         targetValue = targetAccent,
-        animationSpec = tween(durationMillis = 600),
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
         label = "ultra_accent_color"
     )
 
-    val ambientTopAlpha = when (safeGlowLevel) {
-        1 -> 0.14f
-        3 -> 0.34f
-        else -> 0.24f
+    val rawPalette = remember(targetAccent, safeGlowLevel) {
+        deriveUltraThemePalette(targetAccent, safeGlowLevel)
     }
+    val animBgTop by animateColorAsState(
+        targetValue = if (adaptiveColorEnabled) rawPalette.bgTop else UltraBlack,
+        animationSpec = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+        label = "ultra_bg_top"
+    )
+    val animBgMid by animateColorAsState(
+        targetValue = if (adaptiveColorEnabled) rawPalette.bgMid else UltraBlack,
+        animationSpec = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+        label = "ultra_bg_mid"
+    )
+    val animBgBottom by animateColorAsState(
+        targetValue = if (adaptiveColorEnabled) rawPalette.bgBottom else UltraBlack,
+        animationSpec = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+        label = "ultra_bg_bottom"
+    )
+    val animCardSurface by animateColorAsState(
+        targetValue = if (adaptiveColorEnabled) rawPalette.cardSurface else UltraSurface,
+        animationSpec = tween(durationMillis = 750, easing = FastOutSlowInEasing),
+        label = "ultra_card_surface"
+    )
+    val animGlassBar by animateColorAsState(
+        targetValue = if (adaptiveColorEnabled) rawPalette.glassBar else UltraGlass,
+        animationSpec = tween(durationMillis = 750, easing = FastOutSlowInEasing),
+        label = "ultra_glass_bar"
+    )
+    val animBorderTint by animateColorAsState(
+        targetValue = if (adaptiveColorEnabled) rawPalette.borderTint else UltraBorder,
+        animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing),
+        label = "ultra_border_tint"
+    )
 
-    val heroItems = remember(state.continueWatching, state.movies, state.series) {
-        buildList<HeroEntry> {
-            state.continueWatching.take(3).forEach { add(HeroEntry.MovieEntry(it)) }
-            state.movies.take(5).forEach { movie ->
-                if (none { it is HeroEntry.MovieEntry && it.item.id == movie.id }) {
-                    add(HeroEntry.MovieEntry(movie))
-                }
-            }
-            state.series.take(3).forEach { add(HeroEntry.SeriesEntry(it)) }
-        }.take(6)
+    val activePalette = UltraThemePalette(
+        bgTop = animBgTop,
+        bgMid = animBgMid,
+        bgBottom = animBgBottom,
+        cardSurface = animCardSurface,
+        glassBar = animGlassBar,
+        borderTint = animBorderTint
+    )
+
+    // Smooth ambient light motion drifting slowly behind the entire app
+    val infiniteMotion = rememberInfiniteTransition(label = "ultra_ambient_motion")
+    val driftProgress by infiniteMotion.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 9_500, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "ultra_orb_drift"
+    )
+    val orbAlpha = when (safeGlowLevel) {
+        1 -> 0.16f
+        3 -> 0.40f
+        else -> 0.28f
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(UltraBlack)
-    ) {
-        // Subtle AMOLED ambient light wash spilling below hero banner without altering poster contrast
-        if (adaptiveColorEnabled && selectedTab == 0) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(620.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to animatedAccent.copy(alpha = ambientTopAlpha),
-                            0.55f to animatedAccent.copy(alpha = ambientTopAlpha * 0.48f),
-                            0.82f to animatedAccent.copy(alpha = ambientTopAlpha * 0.14f),
-                            1.0f to Color.Transparent
+            .drawBehind {
+                if (adaptiveColorEnabled) {
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.0f to activePalette.bgTop,
+                            0.44f to activePalette.bgMid,
+                            1.0f to activePalette.bgBottom
                         )
                     )
-            )
-        }
-
+                    val motionShift = if (selectedTab == 0) pageOffset * 0.34f else 0f
+                    val wave = sin(driftProgress * Math.PI).toFloat()
+                    val orb1Center = Offset(
+                        x = size.width * (0.18f + 0.62f * driftProgress + motionShift),
+                        y = size.height * (0.48f + 0.10f * wave)
+                    )
+                    val orb2Center = Offset(
+                        x = size.width * (0.84f - 0.60f * driftProgress - motionShift * 0.7f),
+                        y = size.height * (0.84f - 0.08f * wave)
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                animatedAccent.copy(alpha = orbAlpha),
+                                animatedAccent.copy(alpha = orbAlpha * 0.28f),
+                                Color.Transparent
+                            ),
+                            center = orb1Center,
+                            radius = size.width * 0.92f
+                        ),
+                        radius = size.width * 0.92f,
+                        center = orb1Center
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                animatedAccent.copy(alpha = orbAlpha * 0.72f),
+                                Color.Transparent
+                            ),
+                            center = orb2Center,
+                            radius = size.width * 0.85f
+                        ),
+                        radius = size.width * 0.85f,
+                        center = orb2Center
+                    )
+                } else {
+                    drawRect(color = UltraBlack)
+                }
+            }
+    ) {
         when {
             state.isLoading && state.movies.isEmpty() && state.series.isEmpty() -> {
                 Box(
@@ -380,6 +613,7 @@ fun UltraLibraryScreen(
                     showRatings = showRatings,
                     gridColumns = safeCols,
                     accentColor = animatedAccent,
+                    palette = activePalette,
                     onOpenMovie = onOpenMovie,
                     onOpenSeries = onOpenSeries,
                     onToggleWatched = onToggleWatched,
@@ -398,11 +632,11 @@ fun UltraLibraryScreen(
                             item(key = "hero_banner") {
                                 DynamicHeroBanner(
                                     entries = heroItems,
+                                    pagerState = heroPagerState,
                                     accentColor = animatedAccent,
+                                    palette = activePalette,
                                     glowEnabled = adaptiveColorEnabled,
-                                    extractFromBanner = adaptiveColorEnabled && accentThemeMode == "adaptive",
                                     glowIntensity = safeGlowLevel,
-                                    onAccentExtracted = { extractedHeroColor = it },
                                     onPlay = { entry ->
                                         when (entry) {
                                             is HeroEntry.MovieEntry -> onPlayMedia(entry.item)
@@ -441,6 +675,8 @@ fun UltraLibraryScreen(
                                     items(state.continueWatching, key = { it.id }) { item ->
                                         ContinueWatchingCard(
                                             item = item,
+                                            surfaceColor = activePalette.cardSurface,
+                                            borderColor = activePalette.borderTint,
                                             onClick = { onOpenMovie(item) }
                                         )
                                     }
@@ -470,6 +706,8 @@ fun UltraLibraryScreen(
                                             SeriesPosterCard(
                                                 group = group,
                                                 showRatings = showRatings,
+                                                surfaceColor = activePalette.cardSurface,
+                                                borderColor = activePalette.borderTint,
                                                 onToggleWatched = { watched -> onToggleSeriesWatched(group, watched) },
                                                 onClick = { onOpenSeries(group) },
                                                 modifier = Modifier.weight(1f)
@@ -503,6 +741,8 @@ fun UltraLibraryScreen(
                                             MoviePosterCard(
                                                 item = movie,
                                                 showRatings = showRatings,
+                                                surfaceColor = activePalette.cardSurface,
+                                                borderColor = activePalette.borderTint,
                                                 onToggleWatched = { watched -> onToggleWatched(movie.uriString, watched) },
                                                 onClick = { onOpenMovie(movie) },
                                                 modifier = Modifier.weight(1f)
@@ -539,6 +779,8 @@ fun UltraLibraryScreen(
                                         MoviePosterCard(
                                             item = movie,
                                             showRatings = showRatings,
+                                            surfaceColor = activePalette.cardSurface,
+                                            borderColor = activePalette.borderTint,
                                             onToggleWatched = { watched -> onToggleWatched(movie.uriString, watched) },
                                             onClick = { onOpenMovie(movie) },
                                             modifier = Modifier.weight(1f)
@@ -574,6 +816,8 @@ fun UltraLibraryScreen(
                                         SeriesPosterCard(
                                             group = group,
                                             showRatings = showRatings,
+                                            surfaceColor = activePalette.cardSurface,
+                                            borderColor = activePalette.borderTint,
                                             onToggleWatched = { watched -> onToggleSeriesWatched(group, watched) },
                                             onClick = { onOpenSeries(group) },
                                             modifier = Modifier.weight(1f)
@@ -592,6 +836,7 @@ fun UltraLibraryScreen(
         // Floating AMOLED Pill Bottom Navigation Bar
         FloatingUltraBottomBar(
             selectedTab = selectedTab,
+            palette = activePalette,
             accentColor = animatedAccent,
             glowEnabled = adaptiveColorEnabled,
             onSelectTab = onSelectTab,
@@ -607,49 +852,36 @@ fun UltraLibraryScreen(
 @Composable
 private fun DynamicHeroBanner(
     entries: List<HeroEntry>,
+    pagerState: PagerState,
     accentColor: Color,
+    palette: UltraThemePalette,
     glowEnabled: Boolean,
-    extractFromBanner: Boolean,
     glowIntensity: Int,
-    onAccentExtracted: (Color) -> Unit,
     onPlay: (HeroEntry) -> Unit,
     onInfo: (HeroEntry) -> Unit,
     onRescan: () -> Unit
 ) {
-    val context = LocalContext.current
-    val pagerState = rememberPagerState(pageCount = { entries.size })
-    val safeIndex = pagerState.currentPage.coerceIn(0, (entries.size - 1).coerceAtLeast(0))
-    val currentUrl = entries.getOrNull(safeIndex)?.backdropUrl
-
-    LaunchedEffect(currentUrl, extractFromBanner) {
-        if (!extractFromBanner) return@LaunchedEffect
-        val url = currentUrl
-        if (url.isNullOrBlank()) {
-            onAccentExtracted(UltraCyan)
-            return@LaunchedEffect
-        }
-        HeroColorExtractor.getCached(url)?.let {
-            onAccentExtracted(it)
-            return@LaunchedEffect
-        }
-        val color = HeroColorExtractor.extractGlowColor(context, url)
-        onAccentExtracted(color)
-    }
-
+    // 10 seconds per poster with smooth 1.2s motion slide
     LaunchedEffect(entries.size) {
         if (entries.size > 1) {
             while (true) {
-                delay(6_000L)
+                delay(10_000L)
                 val next = (pagerState.currentPage + 1) % entries.size
-                pagerState.animateScrollToPage(next)
+                pagerState.animateScrollToPage(
+                    page = next,
+                    animationSpec = tween(
+                        durationMillis = 1_200,
+                        easing = FastOutSlowInEasing
+                    )
+                )
             }
         }
     }
 
     val heroTintAlpha = when (glowIntensity) {
-        1 -> 0.16f
-        3 -> 0.36f
-        else -> 0.25f
+        1 -> 0.14f
+        3 -> 0.34f
+        else -> 0.24f
     }
     val bloomAlpha = when (glowIntensity) {
         1 -> 0.42f
@@ -657,14 +889,14 @@ private fun DynamicHeroBanner(
         else -> 0.64f
     }
     val spreadX = when (glowIntensity) {
-        1 -> 14f
-        3 -> 26f
-        else -> 20f
+        1 -> 12f
+        3 -> 18f
+        else -> 15f
     }
     val spreadY = when (glowIntensity) {
-        1 -> 10f
-        3 -> 18f
-        else -> 14f
+        1 -> 9f
+        3 -> 15f
+        else -> 12f
     }
     val eyebrowShadowBlur = when (glowIntensity) {
         1 -> 12f
@@ -672,7 +904,7 @@ private fun DynamicHeroBanner(
         else -> 20f
     }
     val onAccentColor = if (accentColor.luminance() > 0.48f) UltraBlack else UltraTextPrimary
-    val eyebrowColor = if (glowEnabled) lerp(accentColor, Color.White, 0.22f) else UltraCyan
+    val eyebrowColor = if (glowEnabled) lerp(accentColor, Color.White, 0.24f) else UltraCyan
 
     Box(
         modifier = Modifier
@@ -683,7 +915,7 @@ private fun DynamicHeroBanner(
             state = pagerState,
             modifier = Modifier.fillMaxSize()
         ) { page ->
-            val entry = entries[page]
+            val entry = entries.getOrNull(page) ?: return@HorizontalPager
             Box(modifier = Modifier.fillMaxSize()) {
                 if (!entry.backdropUrl.isNullOrBlank()) {
                     AsyncImage(
@@ -696,35 +928,36 @@ private fun DynamicHeroBanner(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(UltraSurface)
+                            .background(palette.cardSurface)
                     )
                 }
 
-                // Base AMOLED gradient overlay
+                // Seamless blend into the dynamic full-app canvas (zero hard black seam)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                0.0f to UltraBlack.copy(alpha = 0.50f),
-                                0.30f to Color.Transparent,
-                                0.68f to UltraBlack.copy(alpha = 0.78f),
-                                1.0f to UltraBlack
+                                0.0f to (if (glowEnabled) palette.bgTop.copy(alpha = 0.44f) else UltraBlack.copy(alpha = 0.50f)),
+                                0.26f to Color.Transparent,
+                                0.64f to (if (glowEnabled) palette.bgTop.copy(alpha = 0.68f) else UltraBlack.copy(alpha = 0.78f)),
+                                0.90f to (if (glowEnabled) palette.bgTop.copy(alpha = 0.94f) else UltraBlack.copy(alpha = 0.96f)),
+                                1.0f to (if (glowEnabled) palette.bgTop else UltraBlack)
                             )
                         )
                 )
 
-                // Bright luminous tint layer matched to the active movie color
+                // Bright luminous tint layer matched to active movie color
                 if (glowEnabled) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
-                                    0.0f to accentColor.copy(alpha = heroTintAlpha * 0.25f),
-                                    0.42f to Color.Transparent,
-                                    0.74f to accentColor.copy(alpha = heroTintAlpha),
-                                    1.0f to accentColor.copy(alpha = heroTintAlpha * 0.45f)
+                                    0.0f to accentColor.copy(alpha = heroTintAlpha * 0.35f),
+                                    0.40f to Color.Transparent,
+                                    0.76f to accentColor.copy(alpha = heroTintAlpha * 0.80f),
+                                    1.0f to Color.Transparent
                                 )
                             )
                     )
@@ -783,7 +1016,7 @@ private fun DynamicHeroBanner(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Glowing Play Button (same exact size & shape, bright radial light behind)
+                            // Glowing Play Button (exact same size & shape, bright radial bloom behind)
                             Box(
                                 modifier = Modifier.drawBehind {
                                     if (glowEnabled) {
@@ -834,7 +1067,7 @@ private fun DynamicHeroBanner(
                             Surface(
                                 onClick = { onInfo(entry) },
                                 shape = CircleShape,
-                                color = UltraGlass,
+                                color = if (glowEnabled) palette.glassBar else UltraGlass,
                                 modifier = Modifier
                                     .size(44.dp)
                                     .border(
@@ -907,10 +1140,10 @@ private fun DynamicHeroBanner(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(UltraBlack.copy(alpha = 0.55f))
+                    .background(if (glowEnabled) palette.bgTop.copy(alpha = 0.52f) else UltraBlack.copy(alpha = 0.55f))
                     .border(
                         1.dp,
-                        if (glowEnabled) accentColor.copy(alpha = 0.38f) else UltraBorder,
+                        if (glowEnabled) accentColor.copy(alpha = 0.44f) else UltraBorder,
                         CircleShape
                     )
             ) {
@@ -928,6 +1161,8 @@ private fun DynamicHeroBanner(
 @Composable
 private fun ContinueWatchingCard(
     item: MediaItem,
+    surfaceColor: Color = UltraSurface,
+    borderColor: Color = UltraBorder,
     onClick: () -> Unit
 ) {
     val posterUrl = resolveArtworkUrl(item.tmdb?.posterPath ?: item.tmdb?.backdropPath, "w500")
@@ -938,8 +1173,8 @@ private fun ContinueWatchingCard(
             .width(142.dp)
             .aspectRatio(0.58f)
             .clip(RoundedCornerShape(20.dp))
-            .background(UltraSurface)
-            .border(0.8.dp, UltraBorder, RoundedCornerShape(20.dp))
+            .background(surfaceColor)
+            .border(0.8.dp, borderColor, RoundedCornerShape(20.dp))
             .clickable(onClick = onClick)
     ) {
         if (!posterUrl.isNullOrBlank()) {
@@ -1000,6 +1235,8 @@ private fun ContinueWatchingCard(
 private fun MoviePosterCard(
     item: MediaItem,
     showRatings: Boolean,
+    surfaceColor: Color = UltraSurface,
+    borderColor: Color = UltraBorder,
     onToggleWatched: (Boolean) -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -1015,6 +1252,8 @@ private fun MoviePosterCard(
         posterUrl = posterUrl,
         isWatched = isWatched,
         progressFraction = progressFraction,
+        surfaceColor = surfaceColor,
+        borderColor = borderColor,
         onToggleWatched = { onToggleWatched(!isWatched) },
         onClick = onClick,
         modifier = modifier
@@ -1025,6 +1264,8 @@ private fun MoviePosterCard(
 private fun SeriesPosterCard(
     group: SeriesGroup,
     showRatings: Boolean,
+    surfaceColor: Color = UltraSurface,
+    borderColor: Color = UltraBorder,
     onToggleWatched: (Boolean) -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -1047,6 +1288,8 @@ private fun SeriesPosterCard(
         posterUrl = posterUrl,
         isWatched = isWatched,
         progressFraction = progressFraction,
+        surfaceColor = surfaceColor,
+        borderColor = borderColor,
         onToggleWatched = { onToggleWatched(!isWatched) },
         onClick = onClick,
         modifier = modifier
@@ -1061,6 +1304,8 @@ private fun PosterCardFrame(
     posterUrl: String?,
     isWatched: Boolean,
     progressFraction: Float,
+    surfaceColor: Color = UltraSurface,
+    borderColor: Color = UltraBorder,
     onToggleWatched: () -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -1070,8 +1315,8 @@ private fun PosterCardFrame(
         modifier = modifier
             .aspectRatio(0.57f)
             .clip(cardShape)
-            .background(UltraSurface)
-            .border(0.8.dp, UltraBorder, cardShape)
+            .background(surfaceColor)
+            .border(0.8.dp, borderColor, cardShape)
             .clickable(onClick = onClick)
     ) {
         if (!posterUrl.isNullOrBlank()) {
@@ -1083,7 +1328,7 @@ private fun PosterCardFrame(
             )
         }
 
-        // Smooth deep AMOLED bottom fade so bright title & year sit cleanly inside the poster
+        // Smooth bottom fade inside card so bright title & year remain razor sharp
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1098,7 +1343,7 @@ private fun PosterCardFrame(
                 )
         )
 
-        // Top-left Watched toggle circle (Green tick when watched)
+        // Top-left Watched toggle circle (fixed green tick when watched)
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -1183,7 +1428,7 @@ private fun PosterCardFrame(
             }
         }
 
-        // Thin Green Progress Bar at very bottom of poster
+        // Thin fixed Green Progress Bar at very bottom of poster
         if (progressFraction > 0.01f) {
             LinearProgressIndicator(
                 progress = { progressFraction.coerceIn(0f, 1f) },
@@ -1228,6 +1473,7 @@ private fun SectionHeader(
 @Composable
 private fun FloatingUltraBottomBar(
     selectedTab: Int,
+    palette: UltraThemePalette,
     accentColor: Color,
     glowEnabled: Boolean,
     onSelectTab: (Int) -> Unit,
@@ -1236,11 +1482,11 @@ private fun FloatingUltraBottomBar(
 ) {
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = UltraGlass,
+        color = if (glowEnabled) palette.glassBar else UltraGlass,
         shadowElevation = 12.dp,
         modifier = modifier.border(
             1.dp,
-            if (glowEnabled) accentColor.copy(alpha = 0.30f) else UltraBorder,
+            if (glowEnabled) accentColor.copy(alpha = 0.36f) else UltraBorder,
             RoundedCornerShape(999.dp)
         )
     ) {
@@ -1335,6 +1581,7 @@ private fun UltraSearchTab(
     showRatings: Boolean,
     gridColumns: Int,
     accentColor: Color,
+    palette: UltraThemePalette,
     onOpenMovie: (MediaItem) -> Unit,
     onOpenSeries: (SeriesGroup) -> Unit,
     onToggleWatched: (uriString: String, watched: Boolean) -> Unit,
@@ -1379,9 +1626,9 @@ private fun UltraSearchTab(
                     focusedTextColor = UltraTextPrimary,
                     unfocusedTextColor = UltraTextPrimary,
                     focusedBorderColor = accentColor,
-                    unfocusedBorderColor = UltraBorder,
-                    focusedContainerColor = UltraSurface,
-                    unfocusedContainerColor = UltraSurface
+                    unfocusedBorderColor = palette.borderTint,
+                    focusedContainerColor = palette.cardSurface,
+                    unfocusedContainerColor = palette.cardSurface
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1406,6 +1653,8 @@ private fun UltraSearchTab(
                             SeriesPosterCard(
                                 group = group,
                                 showRatings = showRatings,
+                                surfaceColor = palette.cardSurface,
+                                borderColor = palette.borderTint,
                                 onToggleWatched = { watched -> onToggleSeriesWatched(group, watched) },
                                 onClick = { onOpenSeries(group) },
                                 modifier = Modifier.weight(1f)
@@ -1435,6 +1684,8 @@ private fun UltraSearchTab(
                             MoviePosterCard(
                                 item = movie,
                                 showRatings = showRatings,
+                                surfaceColor = palette.cardSurface,
+                                borderColor = palette.borderTint,
                                 onToggleWatched = { watched -> onToggleWatched(movie.uriString, watched) },
                                 onClick = { onOpenMovie(movie) },
                                 modifier = Modifier.weight(1f)
