@@ -175,6 +175,24 @@ class UltraPrefsStore(context: Context) {
         prefs.edit().putInt(KEY_GRID_COLUMNS, columns.coerceIn(2, 3)).apply()
     }
 
+    fun isAdaptiveColorEnabled(): Boolean = prefs.getBoolean(KEY_ADAPTIVE_COLOR_ENABLED, true)
+
+    fun setAdaptiveColorEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_ADAPTIVE_COLOR_ENABLED, enabled).apply()
+    }
+
+    fun getAccentThemeMode(): String = prefs.getString(KEY_ACCENT_THEME_MODE, "adaptive") ?: "adaptive"
+
+    fun setAccentThemeMode(mode: String) {
+        prefs.edit().putString(KEY_ACCENT_THEME_MODE, mode).apply()
+    }
+
+    fun getGlowIntensity(): Int = prefs.getInt(KEY_GLOW_INTENSITY, 2).coerceIn(1, 3)
+
+    fun setGlowIntensity(level: Int) {
+        prefs.edit().putInt(KEY_GLOW_INTENSITY, level.coerceIn(1, 3)).apply()
+    }
+
     private fun loadJsonMap(prefKey: String): LinkedHashMap<String, String> {
         val raw = prefs.getString(prefKey, null) ?: return LinkedHashMap()
         return runCatching {
@@ -205,5 +223,8 @@ class UltraPrefsStore(context: Context) {
         private const val KEY_HIDE_SHORT_CLIPS = "hide_short_clips"
         private const val KEY_SHOW_RATINGS = "show_ratings"
         private const val KEY_GRID_COLUMNS = "grid_columns"
+        private const val KEY_ADAPTIVE_COLOR_ENABLED = "adaptive_color_enabled"
+        private const val KEY_ACCENT_THEME_MODE = "accent_theme_mode"
+        private const val KEY_GLOW_INTENSITY = "glow_intensity"
     }
 }
