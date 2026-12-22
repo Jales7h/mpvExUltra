@@ -5,11 +5,18 @@ import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.util.Locale
 
 object UltraLibraryScanner {
+
+    private const val MAX_CONCURRENT_LOOKUPS = 5
 
     private val seasonEpisodeRegex = Regex(
         pattern = """(?i)\b(?:s(\d{1,2})[._ -]?e(\d{1,3})|(\d{1,2})x(\d{1,3}))\b"""
@@ -38,6 +45,13 @@ object UltraLibraryScanner {
     )
     private val genericFolders = setOf(
         "download", "downloads", "movies", "video", "videos", "dcim", "telegram", "0", "emulated", "storage"
+    )
+
+    private data class LookupRequest(
+        val cacheKey: String,
+        val query: String,
+        val kind: MediaKind,
+        val sampleFileName: String
     )
 
     fun cleanTitle(rawName: String): String {
@@ -96,6 +110,7 @@ object UltraLibraryScanner {
             val prefsStore = UltraPrefsStore(context)
             val overrides = prefsStore.getAllManualOverrides()
             val progressMap = prefsStore.getAllProgress()
+            val watchlistKeys = prefsStore.getWatchlistKeys()
             val cachedTmdb = loadTmdbCache(context)
 
             val rawItems = queryMediaStore(context, hideNonMediaClips)
@@ -105,6 +120,7 @@ object UltraLibraryScanner {
                     movies = emptyList(),
                     series = emptyList(),
                     continueWatching = emptyList(),
+                    watchlistKeys = watchlistKeys,
                     errorMessage = null
                 )
             }
@@ -154,6 +170,7 @@ object UltraLibraryScanner {
                 movies = movies,
                 series = series,
                 continueWatching = continueWatching,
+                watchlistKeys = watchlistKeys,
                 errorMessage = null
             )
         } catch (e: Exception) {
@@ -162,6 +179,7 @@ object UltraLibraryScanner {
                 movies = emptyList(),
                 series = emptyList(),
                 continueWatching = emptyList(),
+                watchlistKeys = emptySet(),
                 errorMessage = e.message ?: "Failed to scan local library"
             )
         }
@@ -297,63 +315,90 @@ object UltraLibraryScanner {
         cachedTmdb: LinkedHashMap<String, TmdbMeta>,
         maxLookups: Int
     ): List<MediaItem> {
-        var lookups = 0
-        var cacheDirty = false
+        val pendingByKey = LinkedHashMap<String, LookupRequest>()
 
-        val result = items.map { item ->
-            if (item.kind == MediaKind.OTHER) return@map item
-            if (item.tmdb?.isManualOverride == true) return@map item
+        for (item in items) {
+            if (pendingByKey.size >= maxLookups) break
+            if (item.kind == MediaKind.OTHER) continue
+            if (item.tmdb?.isManualOverride == true) continue
 
             val query = if (item.kind == MediaKind.SERIES_EPISODE && !item.seriesKey.isNullOrBlank()) {
                 buildSearchQuery(item.seriesKey.replace('_', ' '))
             } else {
                 buildSearchQuery(item.displayTitle)
             }
-            if (query.isBlank()) return@map item
+            if (query.isBlank()) continue
 
             val cacheKey = "${if (item.kind == MediaKind.SERIES_EPISODE) "tv" else "movie"}:${query.lowercase(Locale.ROOT)}"
-            val existing = cachedTmdb[cacheKey]
-            if (existing != null) {
-                return@map item.copy(tmdb = existing)
-            }
-            if (lookups >= maxLookups) return@map item
+            if (cachedTmdb.containsKey(cacheKey) || pendingByKey.containsKey(cacheKey)) continue
 
-            lookups++
-            var fetched = TmdbClient.searchMeta(query = query, kind = item.kind)
-            if (fetched == null || (fetched.posterPath.isNullOrBlank() && fetched.backdropPath.isNullOrBlank())) {
-                val noYearQuery = query.replace(yearRegex, " ").replace(Regex("""\s+"""), " ").trim()
-                if (noYearQuery.isNotBlank() && noYearQuery != query) {
-                    val fallback = TmdbClient.searchMeta(query = noYearQuery, kind = item.kind)
-                    if (fallback != null) fetched = fallback
+            pendingByKey[cacheKey] = LookupRequest(
+                cacheKey = cacheKey,
+                query = query,
+                kind = item.kind,
+                sampleFileName = item.fileName
+            )
+        }
+
+        var cacheDirty = false
+        if (pendingByKey.isNotEmpty()) {
+            val semaphore = Semaphore(MAX_CONCURRENT_LOOKUPS)
+            val fetchedPairs = coroutineScope {
+                pendingByKey.values.map { req ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            val meta = fetchMetaForRequest(req)
+                            req.cacheKey to meta
+                        }
+                    }
+                }.awaitAll()
+            }
+
+            for ((key, meta) in fetchedPairs) {
+                if (meta != null) {
+                    cachedTmdb[key] = meta.copy(isManualOverride = false)
+                    cacheDirty = true
                 }
-            }
-
-            val shouldTryAniList = item.kind == MediaKind.SERIES_EPISODE &&
-                (fetched == null || (fetched.posterPath.isNullOrBlank() && fetched.backdropPath.isNullOrBlank())) &&
-                (animeSignalRegex.containsMatchIn(query) || animeSignalRegex.containsMatchIn(item.fileName))
-
-            if (shouldTryAniList) {
-                val aniQuery = query.replace(yearRegex, " ").replace(Regex("""\s+"""), " ").trim().ifBlank { query }
-                val aniMeta = AniListClient.searchAnimeMeta(aniQuery)
-                if (aniMeta != null) {
-                    fetched = aniMeta
-                }
-            }
-
-            if (fetched != null) {
-                val normalizedMeta = fetched.copy(isManualOverride = false)
-                cachedTmdb[cacheKey] = normalizedMeta
-                cacheDirty = true
-                item.copy(tmdb = normalizedMeta)
-            } else {
-                item
             }
         }
 
         if (cacheDirty) {
             saveTmdbCache(context, cachedTmdb)
         }
-        return result
+
+        return items.map { item ->
+            if (item.kind == MediaKind.OTHER || item.tmdb?.isManualOverride == true) {
+                item
+            } else {
+                val cacheKey = buildCacheKey(item)
+                val meta = cachedTmdb[cacheKey]
+                if (meta != null) item.copy(tmdb = meta) else item
+            }
+        }
+    }
+
+    private suspend fun fetchMetaForRequest(req: LookupRequest): TmdbMeta? {
+        var fetched = TmdbClient.searchMeta(query = req.query, kind = req.kind)
+        if (fetched == null || (fetched.posterPath.isNullOrBlank() && fetched.backdropPath.isNullOrBlank())) {
+            val noYearQuery = req.query.replace(yearRegex, " ").replace(Regex("""\s+"""), " ").trim()
+            if (noYearQuery.isNotBlank() && noYearQuery != req.query) {
+                val fallback = TmdbClient.searchMeta(query = noYearQuery, kind = req.kind)
+                if (fallback != null) fetched = fallback
+            }
+        }
+
+        val shouldTryAniList = req.kind == MediaKind.SERIES_EPISODE &&
+            (fetched == null || (fetched.posterPath.isNullOrBlank() && fetched.backdropPath.isNullOrBlank())) &&
+            (animeSignalRegex.containsMatchIn(req.query) || animeSignalRegex.containsMatchIn(req.sampleFileName))
+
+        if (shouldTryAniList) {
+            val aniQuery = req.query.replace(yearRegex, " ").replace(Regex("""\s+"""), " ").trim().ifBlank { req.query }
+            val aniMeta = AniListClient.searchAnimeMeta(aniQuery)
+            if (aniMeta != null) {
+                fetched = aniMeta
+            }
+        }
+        return fetched
     }
 
     private fun loadTmdbCache(context: Context): LinkedHashMap<String, TmdbMeta> {
