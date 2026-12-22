@@ -516,9 +516,11 @@ fun UltraLibraryScreen(
     var renameTarget by remember { mutableStateOf<MediaItem?>(null) }
     var deleteTarget by remember { mutableStateOf<MediaItem?>(null) }
     var showGojoIntro by remember { mutableStateOf(true) }
-    LaunchedEffect(Unit) {
-        delay(10_000L)
-        showGojoIntro = false
+    LaunchedEffect(state.isLoading, state.movies.isNotEmpty(), state.series.isNotEmpty()) {
+        if (!state.isLoading && (state.movies.isNotEmpty() || state.series.isNotEmpty())) {
+            delay(10_000L)
+            showGojoIntro = false
+        }
     }
     val heroColors = remember { mutableStateMapOf<String, Color>() }
     val safeCols = gridColumns.coerceIn(2, 3)
@@ -1324,4 +1326,676 @@ private fun DynamicHeroBanner(
                                                 radius = (size.width / 2f) + sx
                                             ),
                                             topLeft = Offset(-sx, -sy),
-                                            size = Size(size.width + sx * 2f, size.height
+                                            size = Size(size.width + sx * 2f, size.height + sy * 2f),
+                                            cornerRadius = CornerRadius(size.height + sy, size.height + sy)
+                                        )
+                                        drawRoundRect(
+                                            color = accentColor.copy(alpha = (bloomAlpha * 0.50f).coerceAtMost(0.48f)),
+                                            topLeft = Offset(-3.dp.toPx(), -3.dp.toPx()),
+                                            size = Size(size.width + 6.dp.toPx(), size.height + 6.dp.toPx()),
+                                            cornerRadius = CornerRadius(size.height, size.height)
+                                        )
+                                    }
+                                }
+                            ) {
+                                Button(
+                                    onClick = { onPlay(entry) },
+                                    shape = RoundedCornerShape(999.dp),
+                                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 11.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = accentColor,
+                                        contentColor = onAccentColor
+                                    )
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PlayArrow,
+                                        contentDescription = "Play",
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Play", fontWeight = FontWeight.Bold)
+                                }
+                            }
+
+                            Surface(
+                                onClick = { onInfo(entry) },
+                                shape = CircleShape,
+                                color = if (glowEnabled) palette.glassBar else UltraGlass,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .border(
+                                        1.dp,
+                                        if (glowEnabled) accentColor.copy(alpha = 0.55f) else UltraBorder,
+                                        CircleShape
+                                    )
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Info,
+                                        contentDescription = "Details",
+                                        tint = UltraTextPrimary,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (entries.size > 1) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                repeat(entries.size) { index ->
+                                    val active = index == pagerState.currentPage
+                                    Box(
+                                        modifier = Modifier
+                                            .height(6.dp)
+                                            .width(if (active) 20.dp else 6.dp)
+                                            .drawBehind {
+                                                if (active && glowEnabled) {
+                                                    val pad = 5.dp.toPx()
+                                                    drawRoundRect(
+                                                        color = accentColor.copy(alpha = bloomAlpha * 0.55f),
+                                                        topLeft = Offset(-pad, -pad),
+                                                        size = Size(size.width + pad * 2f, size.height + pad * 2f),
+                                                        cornerRadius = CornerRadius(size.height + pad, size.height + pad)
+                                                    )
+                                                }
+                                            }
+                                            .clip(CircleShape)
+                                            .background(
+                                                when {
+                                                    active && glowEnabled -> lerp(accentColor, Color.White, 0.34f)
+                                                    active -> UltraTextPrimary
+                                                    else -> UltraTextPrimary.copy(alpha = 0.35f)
+                                                }
+                                            )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = onRescan,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(if (glowEnabled) palette.bgTop.copy(alpha = 0.54f) else UltraBlack.copy(alpha = 0.55f))
+                    .border(
+                        1.dp,
+                        if (glowEnabled) accentColor.copy(alpha = 0.55f) else UltraBorder,
+                        CircleShape
+                    )
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Refresh,
+                    contentDescription = "Rescan library",
+                    tint = UltraTextPrimary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ContinueWatchingCard(
+    item: MediaItem,
+    surfaceColor: Color = UltraSurface,
+    borderColor: Color = UltraBorder,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit = {}
+) {
+    val context = LocalContext.current
+    val posterUrl = resolveArtworkUrl(item.tmdb?.posterPath ?: item.tmdb?.backdropPath, "w500")
+    val fraction = item.progress?.progressFraction ?: 0f
+
+    Box(
+        modifier = Modifier
+            .width(142.dp)
+            .aspectRatio(0.58f)
+            .clip(RoundedCornerShape(20.dp))
+            .background(surfaceColor)
+            .border(0.8.dp, borderColor, RoundedCornerShape(20.dp))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    ) {
+        if (!posterUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = buildCachedImageRequest(context, posterUrl, crossfade = false),
+                contentDescription = item.tmdb?.title ?: item.displayTitle,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.52f to Color.Transparent,
+                        0.82f to UltraBlack.copy(alpha = 0.78f),
+                        1.0f to UltraBlack.copy(alpha = 0.96f)
+                    )
+                )
+        )
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 12.dp, bottom = 14.dp)
+        ) {
+            Text(
+                text = item.tmdb?.title ?: item.displayTitle,
+                style = MaterialTheme.typography.titleSmall,
+                color = UltraTextPrimary,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            item.tmdb?.year?.takeIf { it.isNotBlank() }?.let { year ->
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = year,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = UltraTextMuted
+                )
+            }
+        }
+        LinearProgressIndicator(
+            progress = { fraction.coerceIn(0.05f, 1f) },
+            color = UltraGreen,
+            trackColor = Color.White.copy(alpha = 0.22f),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(3.dp)
+        )
+    }
+}
+
+@Composable
+private fun MoviePosterCard(
+    item: MediaItem,
+    showRatings: Boolean,
+    surfaceColor: Color = UltraSurface,
+    borderColor: Color = UltraBorder,
+    onToggleWatched: (Boolean) -> Unit,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val posterUrl = resolveArtworkUrl(item.tmdb?.posterPath ?: item.tmdb?.backdropPath, "w500")
+    val isWatched = item.progress?.completed == true
+    val progressFraction = item.progress?.progressFraction ?: 0f
+
+    PosterCardFrame(
+        title = item.tmdb?.title ?: item.displayTitle,
+        year = item.tmdb?.year,
+        rating = if (showRatings) item.tmdb?.voteAverage else null,
+        posterUrl = posterUrl,
+        isWatched = isWatched,
+        progressFraction = progressFraction,
+        surfaceColor = surfaceColor,
+        borderColor = borderColor,
+        onToggleWatched = { onToggleWatched(!isWatched) },
+        onClick = onClick,
+        onLongClick = onLongClick,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun SeriesPosterCard(
+    group: SeriesGroup,
+    showRatings: Boolean,
+    surfaceColor: Color = UltraSurface,
+    borderColor: Color = UltraBorder,
+    onToggleWatched: (Boolean) -> Unit,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val posterUrl = resolveArtworkUrl(group.tmdb?.posterPath ?: group.tmdb?.backdropPath, "w500")
+    val isWatched = group.episodes.isNotEmpty() && group.episodes.all { it.progress?.completed == true }
+    val progressFraction = remember(group.episodes) {
+        if (group.episodes.isEmpty()) {
+            0f
+        } else {
+            val total = group.episodes.sumOf { (it.progress?.progressFraction ?: 0f).toDouble() }
+            (total / group.episodes.size).toFloat().coerceIn(0f, 1f)
+        }
+    }
+
+    PosterCardFrame(
+        title = group.tmdb?.title ?: group.title,
+        year = group.tmdb?.year ?: "${group.episodeCount} eps",
+        rating = if (showRatings) group.tmdb?.voteAverage else null,
+        posterUrl = posterUrl,
+        isWatched = isWatched,
+        progressFraction = progressFraction,
+        surfaceColor = surfaceColor,
+        borderColor = borderColor,
+        onToggleWatched = { onToggleWatched(!isWatched) },
+        onClick = onClick,
+        onLongClick = onLongClick,
+        modifier = modifier
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PosterCardFrame(
+    title: String,
+    year: String?,
+    rating: Double?,
+    posterUrl: String?,
+    isWatched: Boolean,
+    progressFraction: Float,
+    surfaceColor: Color = UltraSurface,
+    borderColor: Color = UltraBorder,
+    onToggleWatched: () -> Unit,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val cardShape = RoundedCornerShape(20.dp)
+    Box(
+        modifier = modifier
+            .aspectRatio(0.57f)
+            .clip(cardShape)
+            .background(surfaceColor)
+            .border(0.8.dp, borderColor, cardShape)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    ) {
+        if (!posterUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = buildCachedImageRequest(context, posterUrl, crossfade = false),
+                contentDescription = title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to UltraBlack.copy(alpha = 0.14f),
+                        0.50f to Color.Transparent,
+                        0.76f to UltraBlack.copy(alpha = 0.78f),
+                        0.90f to UltraBlack.copy(alpha = 0.95f),
+                        1.0f to UltraBlack
+                    )
+                )
+        )
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(11.dp)
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(
+                    if (isWatched) UltraGreen.copy(alpha = 0.28f)
+                    else Color(0xFF2B2D33).copy(alpha = 0.68f)
+                )
+                .border(
+                    1.dp,
+                    if (isWatched) UltraGreen else Color.White.copy(alpha = 0.16f),
+                    CircleShape
+                )
+                .clickable(onClick = onToggleWatched),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (isWatched) Icons.Filled.Check else Icons.Outlined.VisibilityOff,
+                contentDescription = if (isWatched) "Watched" else "Mark as watched",
+                tint = if (isWatched) UltraGreen else UltraTextPrimary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+
+        if (rating != null && rating > 0.0) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFF2B2D33).copy(alpha = 0.72f),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(11.dp)
+                    .border(0.8.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "★",
+                        color = UltraGold,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = String.format(Locale.US, "%.1f", rating),
+                        color = UltraTextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 14.dp, bottom = 14.dp)
+        ) {
+            Text(
+                text = title,
+                color = UltraTextPrimary,
+                fontSize = 16.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!year.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = year,
+                    color = UltraTextMuted,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+
+        if (progressFraction > 0.01f) {
+            LinearProgressIndicator(
+                progress = { progressFraction.coerceIn(0f, 1f) },
+                color = UltraGreen,
+                trackColor = Color.White.copy(alpha = 0.20f),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(3.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(
+    title: String,
+    trailingText: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge,
+            color = UltraTextPrimary,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            text = trailingText,
+            style = MaterialTheme.typography.labelMedium,
+            color = UltraTextMuted,
+            fontWeight = FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun FloatingUltraBottomBar(
+    selectedTab: Int,
+    palette: UltraThemePalette,
+    accentColor: Color,
+    glowEnabled: Boolean,
+    onSelectTab: (Int) -> Unit,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = if (glowEnabled) palette.glassBar else UltraGlass,
+        shadowElevation = 12.dp,
+        modifier = modifier.border(
+            1.dp,
+            if (glowEnabled) accentColor.copy(alpha = 0.48f) else UltraBorder,
+            RoundedCornerShape(999.dp)
+        )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BottomNavPill(
+                selected = selectedTab == 0,
+                icon = Icons.Filled.Home,
+                label = "Home",
+                onClick = { onSelectTab(0) }
+            )
+            BottomNavPill(
+                selected = selectedTab == 1,
+                icon = Icons.Filled.Movie,
+                label = "Movies",
+                onClick = { onSelectTab(1) }
+            )
+            BottomNavPill(
+                selected = selectedTab == 2,
+                icon = Icons.Filled.Tv,
+                label = "Shows",
+                onClick = { onSelectTab(2) }
+            )
+            BottomNavPill(
+                selected = selectedTab == 3,
+                icon = Icons.Filled.Search,
+                label = "Search",
+                onClick = { onSelectTab(3) }
+            )
+            IconButton(
+                onClick = onOpenSettings,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Settings,
+                    contentDescription = "Settings",
+                    tint = UltraTextPrimary,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BottomNavPill(
+    selected: Boolean,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = if (selected) UltraTextPrimary else Color.Transparent
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = if (selected) 14.dp else 10.dp,
+                vertical = 9.dp
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (selected) UltraBlack else UltraTextPrimary,
+                modifier = Modifier.size(20.dp)
+            )
+            if (selected) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = UltraBlack,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UltraSearchTab(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    movies: List<MediaItem>,
+    series: List<SeriesGroup>,
+    showRatings: Boolean,
+    gridColumns: Int,
+    accentColor: Color,
+    palette: UltraThemePalette,
+    onOpenMovie: (MediaItem) -> Unit,
+    onOpenSeries: (SeriesGroup) -> Unit,
+    onToggleWatched: (uriString: String, watched: Boolean) -> Unit,
+    onToggleSeriesWatched: (SeriesGroup, Boolean) -> Unit,
+    onLongPressMedia: (MediaItem) -> Unit = {}
+) {
+    val trimmed = query.trim().lowercase(Locale.ROOT)
+    val safeCols = gridColumns.coerceIn(2, 3)
+
+    val filteredMovies = remember(movies, trimmed) {
+        if (trimmed.isBlank()) movies else movies.filter {
+            (it.tmdb?.title ?: it.displayTitle).lowercase(Locale.ROOT).contains(trimmed)
+        }
+    }
+    val filteredSeries = remember(series, trimmed) {
+        if (trimmed.isBlank()) series else series.filter {
+            (it.tmdb?.title ?: it.title).lowercase(Locale.ROOT).contains(trimmed)
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(bottom = 128.dp)
+    ) {
+        item {
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                singleLine = true,
+                placeholder = { Text("Search movies & shows...", color = UltraTextMuted) },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = accentColor) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { onQueryChange("") }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Clear", tint = UltraTextMuted)
+                        }
+                    }
+                },
+                shape = RoundedCornerShape(999.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = UltraTextPrimary,
+                    unfocusedTextColor = UltraTextPrimary,
+                    focusedBorderColor = accentColor,
+                    unfocusedBorderColor = palette.borderTint,
+                    focusedContainerColor = palette.cardSurface,
+                    unfocusedContainerColor = palette.cardSurface
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            )
+        }
+
+        if (filteredSeries.isNotEmpty()) {
+            item {
+                SectionHeader(title = "Shows", trailingText = filteredSeries.size.toString())
+            }
+            items(filteredSeries.chunked(safeCols), key = { "search_s_${it.first().key}" }) { rowItems ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    for (i in 0 until safeCols) {
+                        if (i < rowItems.size) {
+                            val group = rowItems[i]
+                            SeriesPosterCard(
+                                group = group,
+                                showRatings = showRatings,
+                                surfaceColor = palette.cardSurface,
+                                borderColor = palette.borderTint,
+                                onToggleWatched = { watched -> onToggleSeriesWatched(group, watched) },
+                                onClick = { onOpenSeries(group) },
+                                onLongClick = { group.episodes.firstOrNull()?.let(onLongPressMedia) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+
+        if (filteredMovies.isNotEmpty()) {
+            item {
+                SectionHeader(title = "Movies", trailingText = filteredMovies.size.toString())
+            }
+            items(filteredMovies.chunked(safeCols), key = { "search_m_${it.first().id}" }) { rowItems ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    for (i in 0 until safeCols) {
+                        if (i < rowItems.size) {
+                            val movie = rowItems[i]
+                            MoviePosterCard(
+                                item = movie,
+                                showRatings = showRatings,
+                                surfaceColor = palette.cardSurface,
+                                borderColor = palette.borderTint,
+                                onToggleWatched = { watched -> onToggleWatched(movie.uriString, watched) },
+                                onClick = { onOpenMovie(movie) },
+                                onLongClick = { onLongPressMedia(movie) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
