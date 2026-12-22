@@ -21,6 +21,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -35,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.android.ext.android.getKoin
+import kotlin.random.Random
 
 class UltraLibraryActivity : ComponentActivity() {
 
@@ -72,6 +74,10 @@ class UltraLibraryActivity : ComponentActivity() {
             var adaptiveColorEnabled by remember { mutableStateOf(prefsStore.isAdaptiveColorEnabled()) }
             var accentThemeMode by remember { mutableStateOf(prefsStore.getAccentThemeMode()) }
             var glowIntensity by remember { mutableIntStateOf(prefsStore.getGlowIntensity()) }
+            var activeAccentColor by remember {
+                mutableStateOf(resolvePresetAccent(prefsStore.getAccentThemeMode()))
+            }
+            val heroSessionSeed = rememberSaveable { Random.nextLong() }
             var hasScannedOnce by remember { mutableStateOf(false) }
 
             suspend fun runScan(requestIfMissing: Boolean = true) {
@@ -178,6 +184,7 @@ class UltraLibraryActivity : ComponentActivity() {
                         adaptiveColorEnabled = adaptiveColorEnabled,
                         accentThemeMode = accentThemeMode,
                         glowIntensity = glowIntensity,
+                        adaptiveAccentColor = activeAccentColor,
                         hasStoragePermission = hasMediaReadPermission(),
                         onBack = { showSettings = false },
                         onToggleHideShortClips = { enabled ->
@@ -264,6 +271,9 @@ class UltraLibraryActivity : ComponentActivity() {
                         adaptiveColorEnabled = adaptiveColorEnabled,
                         accentThemeMode = accentThemeMode,
                         glowIntensity = glowIntensity,
+                        heroSessionSeed = heroSessionSeed,
+                        initialAccentColor = activeAccentColor,
+                        onAccentColorChanged = { activeAccentColor = it },
                         onSelectTab = { tab -> selectedTab = tab },
                         onOpenMovie = { movie -> detailTarget = UltraDetailTarget.Movie(movie) },
                         onPlayMedia = { item ->
