@@ -1,6 +1,7 @@
 package app.marlboroadvance.mpvex.ultra
 
 import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
 
 class UltraPrefsStore(context: Context) {
@@ -139,6 +140,42 @@ class UltraPrefsStore(context: Context) {
         return result
     }
 
+    fun getWatchlistKeys(): Set<String> {
+        val raw = prefs.getString(KEY_WATCHLIST, null) ?: return emptySet()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val out = LinkedHashSet<String>(arr.length())
+            for (i in 0 until arr.length()) {
+                val item = arr.optString(i, "")
+                if (item.isNotBlank()) out.add(item)
+            }
+            out
+        }.getOrElse { emptySet() }
+    }
+
+    fun isInWatchlist(mediaKey: String): Boolean {
+        if (mediaKey.isBlank()) return false
+        return mediaKey in getWatchlistKeys()
+    }
+
+    fun toggleWatchlist(mediaKey: String): Boolean {
+        if (mediaKey.isBlank()) return false
+        val current = LinkedHashSet(getWatchlistKeys())
+        val added = if (current.contains(mediaKey)) {
+            current.remove(mediaKey)
+            false
+        } else {
+            current.add(mediaKey)
+            true
+        }
+        val arr = JSONArray()
+        for (k in current) {
+            arr.put(k)
+        }
+        prefs.edit().putString(KEY_WATCHLIST, arr.toString()).apply()
+        return added
+    }
+
     private fun loadJsonMap(prefKey: String): LinkedHashMap<String, String> {
         val raw = prefs.getString(prefKey, null) ?: return LinkedHashMap()
         return runCatching {
@@ -166,5 +203,6 @@ class UltraPrefsStore(context: Context) {
         private const val PREFS_NAME = "mpvex_ultra_prefs"
         private const val KEY_PROGRESS = "playback_progress_json"
         private const val KEY_OVERRIDES = "tmdb_overrides_json"
+        private const val KEY_WATCHLIST = "watchlist_keys_json"
     }
 }
