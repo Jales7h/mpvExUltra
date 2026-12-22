@@ -99,5 +99,6 @@ data class UltraLibraryState(
     val movies: List<MediaItem> = emptyList(),
     val series: List<SeriesGroup> = emptyList(),
     val continueWatching: List<MediaItem> = emptyList(),
+    val watchlistKeys: Set<String> = emptySet(),
     val errorMessage: String? = null
 )
