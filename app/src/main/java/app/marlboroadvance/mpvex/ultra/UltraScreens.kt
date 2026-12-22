@@ -515,10 +515,16 @@ fun UltraLibraryScreen(
     var actionTarget by remember { mutableStateOf<MediaItem?>(null) }
     var renameTarget by remember { mutableStateOf<MediaItem?>(null) }
     var deleteTarget by remember { mutableStateOf<MediaItem?>(null) }
-    var showGojoIntro by remember { mutableStateOf(true) }
-    LaunchedEffect(state.isLoading, state.movies.isNotEmpty(), state.series.isNotEmpty()) {
-        if (!state.isLoading && (state.movies.isNotEmpty() || state.series.isNotEmpty())) {
+    val introPrefs = remember(context) {
+        context.getSharedPreferences("mpvex_ultra_intro", Context.MODE_PRIVATE)
+    }
+    var showGojoIntro by remember {
+        mutableStateOf(!introPrefs.getBoolean("gojo_intro_shown", false))
+    }
+    LaunchedEffect(showGojoIntro, state.isLoading, state.movies.isNotEmpty(), state.series.isNotEmpty()) {
+        if (showGojoIntro && !state.isLoading && (state.movies.isNotEmpty() || state.series.isNotEmpty())) {
             delay(10_000L)
+            introPrefs.edit().putBoolean("gojo_intro_shown", true).apply()
             showGojoIntro = false
         }
     }
