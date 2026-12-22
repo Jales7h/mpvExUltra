@@ -9,11 +9,11 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -21,7 +21,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
+import app.marlboroadvance.mpvex.MainActivity
 import kotlinx.coroutines.launch
 
 class UltraLibraryActivity : ComponentActivity() {
@@ -36,14 +39,19 @@ class UltraLibraryActivity : ComponentActivity() {
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.Transparent.toArgb()),
+            navigationBarStyle = SystemBarStyle.dark(Color.Transparent.toArgb())
+        )
         super.onCreate(savedInstanceState)
+
+        val prefsStore = UltraPrefsStore(applicationContext)
 
         setContent {
             val scope = rememberCoroutineScope()
             var libraryState by remember { mutableStateOf(UltraLibraryState(isLoading = true)) }
-            var selectedSeries by remember { mutableStateOf<SeriesGroup?>(null) }
-            var selectedTab by remember { mutableIntStateOf(0) } // 0 = Movies/Home, 1 = Series, 2 = Search
+            var detailTarget by remember { mutableStateOf<UltraDetailTarget?>(null) }
+            var selectedTab by remember { mutableIntStateOf(0) } // 0 = Home, 1 = Movies, 2 = Shows, 3 = Search
             var permissionDenied by remember { mutableStateOf(false) }
 
             suspend fun runScan(requestIfMissing: Boolean = true) {
@@ -81,12 +89,24 @@ class UltraLibraryActivity : ComponentActivity() {
                         enrichWithTmdb = true,
                         maxTmdbLookups = 50,
                         hideNonMediaClips = true,
-                        requireMetadata = true
+                        requireMetadata = false
                     )
                 }
 
                 result.onSuccess { scanned ->
                     libraryState = scanned.copy(isLoading = false)
+                    // Refresh currently open detail target if needed
+                    detailTarget = when (val current = detailTarget) {
+                        is UltraDetailTarget.Movie -> {
+                            val updated = scanned.movies.firstOrNull { it.uriString == current.item.uriString }
+                            updated?.let { UltraDetailTarget.Movie(it) } ?: current
+                        }
+                        is UltraDetailTarget.Series -> {
+                            val updated = scanned.series.firstOrNull { it.key == current.group.key }
+                            updated?.let { UltraDetailTarget.Series(it) } ?: current
+                        }
+                        null -> null
+                    }
                 }.onFailure { err ->
                     libraryState = libraryState.copy(
                         isLoading = false,
@@ -99,43 +119,58 @@ class UltraLibraryActivity : ComponentActivity() {
                 runScan(requestIfMissing = true)
             }
 
-            // Hierarchical back flow:
-            // Series Detail -> Series (1) -> Home/Movies (0) -> Exit app
-            BackHandler(enabled = selectedSeries != null || selectedTab != 0) {
+            // Step-by-step Back Navigation: Detail -> Current Tab -> Home -> Exit
+            BackHandler(enabled = detailTarget != null || selectedTab != 0) {
                 when {
-                    selectedSeries != null -> {
-                        selectedSeries = null
-                        selectedTab = 1
-                    }
-                    selectedTab == 2 -> selectedTab = 0
-                    selectedTab == 1 -> selectedTab = 0
+                    detailTarget != null -> detailTarget = null
+                    selectedTab != 0 -> selectedTab = 0
                 }
             }
 
-            UltraLibraryHost(
-                state = libraryState,
-                permissionDenied = permissionDenied,
-                selectedSeries = selectedSeries,
-                selectedTab = selectedTab,
-                onSelectTab = { tab -> selectedTab = tab },
-                onSelectSeries = { group -> selectedSeries = group },
-                onClearSeries = {
-                    selectedSeries = null
-                    selectedTab = 1
-                },
-                onRescan = {
-                    scope.launch { runScan(requestIfMissing = true) }
-                },
-                onOpenAppSettings = {
-                    openAppPermissionSettings()
-                },
-                onPlayMedia = { item ->
-                    launchMediaItem(item)
-                },
-                onOpenSettings = {
-                    openUltraSettings()
-                }
-            )
+            val currentDetail = detailTarget
+            if (currentDetail != null) {
+                UltraDetailScreen(
+                    target = currentDetail,
+                    onBack = { detailTarget = null },
+                    onPlayMedia = { item -> launchMediaItem(item) },
+                    onToggleWatched = { uri, watched ->
+                        prefsStore.markCompleted(uri, watched)
+                        scope.launch { runScan(requestIfMissing = false) }
+                    },
+                    onResetProgress = { uri ->
+                        prefsStore.resetProgress(uri)
+                        scope.launch { runScan(requestIfMissing = false) }
+                    },
+                    onApplyManualOverride = { key, meta ->
+                        prefsStore.saveManualOverride(key, meta)
+                        scope.launch { runScan(requestIfMissing = false) }
+                    },
+                    onClearManualOverride = { key ->
+                        prefsStore.clearManualOverride(key)
+                        scope.launch { runScan(requestIfMissing = false) }
+                    },
+                    onOpenInFileExplorer = { item ->
+                        openInFileExplorer(item)
+                    }
+                )
+            } else {
+                UltraLibraryScreen(
+                    state = libraryState,
+                    selectedTab = selectedTab,
+                    onSelectTab = { tab -> selectedTab = tab },
+                    onOpenMovie = { movie -> detailTarget = UltraDetailTarget.Movie(movie) },
+                    onPlayMedia = { item -> launchMediaItem(item) },
+                    onOpenSeries = { group -> detailTarget = UltraDetailTarget.Series(group) },
+                    onRescan = {
+                        if (permissionDenied) {
+                            openAppPermissionSettings()
+                        } else {
+                            scope.launch { runScan(requestIfMissing = true) }
+                        }
+                    },
+                    onOpenSettings = { openMpvexSettings() }
+                )
+            }
         }
     }
 
@@ -183,44 +218,17 @@ class UltraLibraryActivity : ComponentActivity() {
         runCatching { startActivity(intent) }
     }
 
-    private fun openUltraSettings() {
-        runCatching {
-            val clazz = Class.forName("app.marlboroadvance.mpvex.preferences.PreferencesActivity")
-            startActivity(Intent(this, clazz))
+    private fun openInFileExplorer(item: MediaItem) {
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(Uri.parse(item.uriString), "video/*")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+        runCatching { startActivity(Intent.createChooser(intent, "Open with")) }
     }
-}
 
-@Composable
-fun UltraLibraryHost(
-    state: UltraLibraryState,
-    permissionDenied: Boolean,
-    selectedSeries: SeriesGroup?,
-    selectedTab: Int,
-    onSelectTab: (Int) -> Unit,
-    onSelectSeries: (SeriesGroup) -> Unit,
-    onClearSeries: () -> Unit,
-    onRescan: () -> Unit,
-    onOpenAppSettings: () -> Unit,
-    onPlayMedia: (MediaItem) -> Unit,
-    onOpenSettings: () -> Unit
-) {
-    if (selectedSeries != null) {
-        UltraSeriesDetailScreen(
-            group = selectedSeries,
-            onBack = onClearSeries,
-            onPlayEpisode = onPlayMedia
-        )
-    } else {
-        UltraLibraryScreen(
-            state = state,
-            selectedTab = selectedTab,
-            onSelectTab = onSelectTab,
-            onPlayMedia = onPlayMedia,
-            onOpenSeries = onSelectSeries,
-            onRescan = if (permissionDenied) onOpenAppSettings else onRescan,
-            onOpenSettings = onOpenSettings,
-            defaultGridColumns = 3
-        )
+    private fun openMpvexSettings() {
+        runCatching {
+            startActivity(Intent(this, MainActivity::class.java))
+        }
     }
 }
