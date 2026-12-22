@@ -1,12 +1,12 @@
 package app.marlboroadvance.mpvex.ultra
 
 import android.content.Context
-import org.json.JSONArray
 import org.json.JSONObject
 
 class UltraPrefsStore(context: Context) {
 
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun saveProgress(
         uriString: String,
@@ -111,6 +111,21 @@ class UltraPrefsStore(context: Context) {
         }
     }
 
+    fun clearAllManualOverrides() {
+        prefs.edit().remove(KEY_OVERRIDES).apply()
+    }
+
+    fun clearMetadataCaches() {
+        appContext.getSharedPreferences("mpvex_ultra_tmdb_cache", Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .apply()
+        appContext.getSharedPreferences("mpvex_ultra_tmdb_detail_cache", Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .apply()
+    }
+
     fun getManualOverride(mediaKey: String): TmdbMeta? {
         if (mediaKey.isBlank()) return null
         val raw = loadJsonMap(KEY_OVERRIDES)[mediaKey] ?: return null
@@ -140,40 +155,24 @@ class UltraPrefsStore(context: Context) {
         return result
     }
 
-    fun getWatchlistKeys(): Set<String> {
-        val raw = prefs.getString(KEY_WATCHLIST, null) ?: return emptySet()
-        return runCatching {
-            val arr = JSONArray(raw)
-            val out = LinkedHashSet<String>(arr.length())
-            for (i in 0 until arr.length()) {
-                val item = arr.optString(i, "")
-                if (item.isNotBlank()) out.add(item)
-            }
-            out
-        }.getOrElse { emptySet() }
+    fun getWatchlistKeys(): Set<String> = emptySet()
+
+    fun isHideNonMediaClips(): Boolean = prefs.getBoolean(KEY_HIDE_SHORT_CLIPS, true)
+
+    fun setHideNonMediaClips(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HIDE_SHORT_CLIPS, enabled).apply()
     }
 
-    fun isInWatchlist(mediaKey: String): Boolean {
-        if (mediaKey.isBlank()) return false
-        return mediaKey in getWatchlistKeys()
+    fun isShowRatings(): Boolean = prefs.getBoolean(KEY_SHOW_RATINGS, true)
+
+    fun setShowRatings(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SHOW_RATINGS, enabled).apply()
     }
 
-    fun toggleWatchlist(mediaKey: String): Boolean {
-        if (mediaKey.isBlank()) return false
-        val current = LinkedHashSet(getWatchlistKeys())
-        val added = if (current.contains(mediaKey)) {
-            current.remove(mediaKey)
-            false
-        } else {
-            current.add(mediaKey)
-            true
-        }
-        val arr = JSONArray()
-        for (k in current) {
-            arr.put(k)
-        }
-        prefs.edit().putString(KEY_WATCHLIST, arr.toString()).apply()
-        return added
+    fun getGridColumns(): Int = prefs.getInt(KEY_GRID_COLUMNS, 2).coerceIn(2, 3)
+
+    fun setGridColumns(columns: Int) {
+        prefs.edit().putInt(KEY_GRID_COLUMNS, columns.coerceIn(2, 3)).apply()
     }
 
     private fun loadJsonMap(prefKey: String): LinkedHashMap<String, String> {
@@ -203,6 +202,8 @@ class UltraPrefsStore(context: Context) {
         private const val PREFS_NAME = "mpvex_ultra_prefs"
         private const val KEY_PROGRESS = "playback_progress_json"
         private const val KEY_OVERRIDES = "tmdb_overrides_json"
-        private const val KEY_WATCHLIST = "watchlist_keys_json"
+        private const val KEY_HIDE_SHORT_CLIPS = "hide_short_clips"
+        private const val KEY_SHOW_RATINGS = "show_ratings"
+        private const val KEY_GRID_COLUMNS = "grid_columns"
     }
 }
