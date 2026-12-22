@@ -13,9 +13,11 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,26 +44,33 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -234,7 +243,6 @@ internal object UltraImagePrefetcher {
     suspend fun prefetchLibrary(context: Context, state: UltraLibraryState) {
         val appContext = context.applicationContext
 
-        // Wave 1: All w500 posters (RAM + Disk) in user-visible priority order
         val posterUrls = buildList {
             state.continueWatching.forEach { item ->
                 resolveArtworkUrl(item.tmdb?.posterPath ?: item.tmdb?.backdropPath, "w500")?.let { add(it) }
@@ -254,7 +262,6 @@ internal object UltraImagePrefetcher {
             warmMemory = true
         )
 
-        // Wave 2: All w780 backdrops (Disk only to keep RAM light while Detail opens fast)
         val backdropUrls = buildList {
             state.continueWatching.forEach { item ->
                 resolveArtworkUrl(item.tmdb?.backdropPath ?: item.tmdb?.posterPath, "w780")?.let { add(it) }
@@ -479,6 +486,7 @@ private sealed interface HeroEntry {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UltraLibraryScreen(
     state: UltraLibraryState,
@@ -497,16 +505,21 @@ fun UltraLibraryScreen(
     onOpenSeries: (SeriesGroup) -> Unit,
     onToggleWatched: (uriString: String, watched: Boolean) -> Unit,
     onToggleSeriesWatched: (SeriesGroup, Boolean) -> Unit,
+    onRenameMedia: (MediaItem, String) -> Unit = { _, _ -> },
+    onShareMedia: (MediaItem) -> Unit = {},
+    onDeleteMedia: (MediaItem) -> Unit = {},
     onRescan: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
     var searchQuery by remember { mutableStateOf("") }
+    var actionTarget by remember { mutableStateOf<MediaItem?>(null) }
+    var renameTarget by remember { mutableStateOf<MediaItem?>(null) }
+    var deleteTarget by remember { mutableStateOf<MediaItem?>(null) }
     val heroColors = remember { mutableStateMapOf<String, Color>() }
     val safeCols = gridColumns.coerceIn(2, 3)
     val safeGlowLevel = glowIntensity.coerceIn(1, 3)
 
-    // Build full candidate pool and shuffle once per app launch session (stable across watched toggles)
     val heroCandidates = remember(state.continueWatching, state.movies, state.series) {
         val map = LinkedHashMap<String, HeroEntry>()
         state.continueWatching.forEach { map.putIfAbsent("m_${it.id}", HeroEntry.MovieEntry(it)) }
@@ -531,7 +544,6 @@ fun UltraLibraryScreen(
     val extractFromBanner = adaptiveColorEnabled && accentThemeMode == "adaptive"
     val heroUrls = remember(heroItems) { heroItems.mapNotNull { it.backdropUrl }.distinct() }
 
-    // Download each hero banner once into RAM+Disk, then extract glow color straight from cache
     LaunchedEffect(heroUrls, extractFromBanner) {
         if (heroUrls.isEmpty()) return@LaunchedEffect
         coroutineScope {
@@ -558,7 +570,6 @@ fun UltraLibraryScreen(
         }
     }
 
-    // Continuous motion interpolation synced to live pager swipe / smooth 1.2s scroll
     val currentPage = if (heroItems.isEmpty()) 0 else heroPagerState.currentPage.coerceIn(0, heroItems.lastIndex)
     val pageOffset = if (heroItems.size <= 1) 0f else heroPagerState.currentPageOffsetFraction
     val neighborPage = when {
@@ -584,7 +595,6 @@ fun UltraLibraryScreen(
         else -> resolvePresetAccent(accentThemeMode)
     }
 
-    // Notify Activity when the settled target accent shifts so Settings inherits the exact live color
     LaunchedEffect(targetAccent) {
         onAccentColorChanged(targetAccent)
     }
@@ -638,7 +648,6 @@ fun UltraLibraryScreen(
         borderTint = animBorderTint
     )
 
-    // Smooth ambient light motion drifting slowly behind the entire app
     val infiniteMotion = rememberInfiniteTransition(label = "ultra_ambient_motion")
     val driftProgress by infiniteMotion.animateFloat(
         initialValue = 0f,
@@ -770,7 +779,8 @@ fun UltraLibraryScreen(
                     onOpenMovie = onOpenMovie,
                     onOpenSeries = onOpenSeries,
                     onToggleWatched = onToggleWatched,
-                    onToggleSeriesWatched = onToggleSeriesWatched
+                    onToggleSeriesWatched = onToggleSeriesWatched,
+                    onLongPressMedia = { actionTarget = it }
                 )
             }
 
@@ -779,7 +789,6 @@ fun UltraLibraryScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 128.dp)
                 ) {
-                    // Tab 0 = Home (Hero + Continue Watching + Shows + Movies)
                     if (selectedTab == 0) {
                         if (heroItems.isNotEmpty()) {
                             item(key = "hero_banner") {
@@ -830,7 +839,8 @@ fun UltraLibraryScreen(
                                             item = item,
                                             surfaceColor = activePalette.cardSurface,
                                             borderColor = activePalette.borderTint,
-                                            onClick = { onOpenMovie(item) }
+                                            onClick = { onOpenMovie(item) },
+                                            onLongClick = { actionTarget = item }
                                         )
                                     }
                                 }
@@ -863,6 +873,7 @@ fun UltraLibraryScreen(
                                                 borderColor = activePalette.borderTint,
                                                 onToggleWatched = { watched -> onToggleSeriesWatched(group, watched) },
                                                 onClick = { onOpenSeries(group) },
+                                                onLongClick = { group.episodes.firstOrNull()?.let { actionTarget = it } },
                                                 modifier = Modifier.weight(1f)
                                             )
                                         } else {
@@ -898,6 +909,7 @@ fun UltraLibraryScreen(
                                                 borderColor = activePalette.borderTint,
                                                 onToggleWatched = { watched -> onToggleWatched(movie.uriString, watched) },
                                                 onClick = { onOpenMovie(movie) },
+                                                onLongClick = { actionTarget = movie },
                                                 modifier = Modifier.weight(1f)
                                             )
                                         } else {
@@ -909,7 +921,6 @@ fun UltraLibraryScreen(
                         }
                     }
 
-                    // Tab 1 = Movies Only
                     if (selectedTab == 1) {
                         item {
                             Spacer(modifier = Modifier.statusBarsPadding().height(8.dp))
@@ -936,6 +947,7 @@ fun UltraLibraryScreen(
                                             borderColor = activePalette.borderTint,
                                             onToggleWatched = { watched -> onToggleWatched(movie.uriString, watched) },
                                             onClick = { onOpenMovie(movie) },
+                                            onLongClick = { actionTarget = movie },
                                             modifier = Modifier.weight(1f)
                                         )
                                     } else {
@@ -946,7 +958,6 @@ fun UltraLibraryScreen(
                         }
                     }
 
-                    // Tab 2 = Series Only
                     if (selectedTab == 2) {
                         item {
                             Spacer(modifier = Modifier.statusBarsPadding().height(8.dp))
@@ -973,6 +984,7 @@ fun UltraLibraryScreen(
                                             borderColor = activePalette.borderTint,
                                             onToggleWatched = { watched -> onToggleSeriesWatched(group, watched) },
                                             onClick = { onOpenSeries(group) },
+                                            onLongClick = { group.episodes.firstOrNull()?.let { actionTarget = it } },
                                             modifier = Modifier.weight(1f)
                                         )
                                     } else {
@@ -986,7 +998,6 @@ fun UltraLibraryScreen(
             }
         }
 
-        // Floating AMOLED Pill Bottom Navigation Bar
         FloatingUltraBottomBar(
             selectedTab = selectedTab,
             palette = activePalette,
@@ -999,6 +1010,142 @@ fun UltraLibraryScreen(
                 .navigationBarsPadding()
                 .padding(bottom = 14.dp)
         )
+    }
+
+    actionTarget?.let { target ->
+        ModalBottomSheet(
+            onDismissRequest = { actionTarget = null },
+            containerColor = if (adaptiveColorEnabled) activePalette.cardSurface else Color(0xFF14151C)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = target.tmdb?.title ?: target.displayTitle,
+                    color = UltraTextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+                MediaActionRow(
+                    icon = Icons.Filled.Edit,
+                    label = "Rename",
+                    tint = UltraTextPrimary
+                ) {
+                    actionTarget = null
+                    renameTarget = target
+                }
+                MediaActionRow(
+                    icon = Icons.Filled.Share,
+                    label = "Share",
+                    tint = UltraTextPrimary
+                ) {
+                    actionTarget = null
+                    onShareMedia(target)
+                }
+                MediaActionRow(
+                    icon = Icons.Filled.DeleteOutline,
+                    label = "Delete",
+                    tint = Color(0xFFFF5A5F)
+                ) {
+                    actionTarget = null
+                    deleteTarget = target
+                }
+            }
+        }
+    }
+
+    renameTarget?.let { target ->
+        val stem = remember(target.fileName) { target.fileName.substringBeforeLast('.', target.fileName) }
+        var text by remember(target.id) { mutableStateOf(stem) }
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            containerColor = if (adaptiveColorEnabled) activePalette.cardSurface else Color(0xFF181922),
+            title = { Text("Rename file", color = UltraTextPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = UltraTextPrimary,
+                        unfocusedTextColor = UltraTextPrimary,
+                        focusedBorderColor = animatedAccent,
+                        unfocusedBorderColor = activePalette.borderTint
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        renameTarget = null
+                        onRenameMedia(target, text)
+                    }
+                ) {
+                    Text("Rename", color = animatedAccent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) {
+                    Text("Cancel", color = UltraTextMuted)
+                }
+            }
+        )
+    }
+
+    deleteTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            containerColor = if (adaptiveColorEnabled) activePalette.cardSurface else Color(0xFF181922),
+            title = { Text("Delete video?", color = UltraTextPrimary) },
+            text = {
+                Text(
+                    text = "This will permanently delete \"${target.fileName}\" from your device.",
+                    color = UltraTextMuted
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        deleteTarget = null
+                        onDeleteMedia(target)
+                    }
+                ) {
+                    Text("Delete", color = Color(0xFFFF5A5F), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTarget = null }) {
+                    Text("Cancel", color = UltraTextMuted)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun MediaActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
+        Text(text = label, color = tint, fontSize = 16.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -1016,7 +1163,6 @@ private fun DynamicHeroBanner(
 ) {
     val context = LocalContext.current
 
-    // 10 seconds per poster with smooth 1.2s motion slide
     LaunchedEffect(entries.size) {
         if (entries.size > 1) {
             while (true) {
@@ -1088,7 +1234,6 @@ private fun DynamicHeroBanner(
                     )
                 }
 
-                // Seamless blend into the dynamic full-app canvas
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1103,7 +1248,6 @@ private fun DynamicHeroBanner(
                         )
                 )
 
-                // Bright luminous tint layer matched to active movie color
                 if (glowEnabled) {
                     Box(
                         modifier = Modifier
@@ -1172,7 +1316,6 @@ private fun DynamicHeroBanner(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Glowing Play Button (exact same size & shape, bright radial bloom behind)
                             Box(
                                 modifier = Modifier.drawBehind {
                                     if (glowEnabled) {
@@ -1282,7 +1425,6 @@ private fun DynamicHeroBanner(
             }
         }
 
-        // Top Bar overlay: Rescan button only
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1314,12 +1456,14 @@ private fun DynamicHeroBanner(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ContinueWatchingCard(
     item: MediaItem,
     surfaceColor: Color = UltraSurface,
     borderColor: Color = UltraBorder,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val posterUrl = resolveArtworkUrl(item.tmdb?.posterPath ?: item.tmdb?.backdropPath, "w500")
@@ -1332,7 +1476,7 @@ private fun ContinueWatchingCard(
             .clip(RoundedCornerShape(20.dp))
             .background(surfaceColor)
             .border(0.8.dp, borderColor, RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         if (!posterUrl.isNullOrBlank()) {
             AsyncImage(
@@ -1396,6 +1540,7 @@ private fun MoviePosterCard(
     borderColor: Color = UltraBorder,
     onToggleWatched: (Boolean) -> Unit,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val posterUrl = resolveArtworkUrl(item.tmdb?.posterPath ?: item.tmdb?.backdropPath, "w500")
@@ -1413,6 +1558,7 @@ private fun MoviePosterCard(
         borderColor = borderColor,
         onToggleWatched = { onToggleWatched(!isWatched) },
         onClick = onClick,
+        onLongClick = onLongClick,
         modifier = modifier
     )
 }
@@ -1425,6 +1571,7 @@ private fun SeriesPosterCard(
     borderColor: Color = UltraBorder,
     onToggleWatched: (Boolean) -> Unit,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val posterUrl = resolveArtworkUrl(group.tmdb?.posterPath ?: group.tmdb?.backdropPath, "w500")
@@ -1449,10 +1596,12 @@ private fun SeriesPosterCard(
         borderColor = borderColor,
         onToggleWatched = { onToggleWatched(!isWatched) },
         onClick = onClick,
+        onLongClick = onLongClick,
         modifier = modifier
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PosterCardFrame(
     title: String,
@@ -1465,6 +1614,7 @@ private fun PosterCardFrame(
     borderColor: Color = UltraBorder,
     onToggleWatched: () -> Unit,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1475,7 +1625,7 @@ private fun PosterCardFrame(
             .clip(cardShape)
             .background(surfaceColor)
             .border(0.8.dp, borderColor, cardShape)
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         if (!posterUrl.isNullOrBlank()) {
             AsyncImage(
@@ -1486,7 +1636,6 @@ private fun PosterCardFrame(
             )
         }
 
-        // Smooth bottom fade inside card so bright title & year remain razor sharp
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1501,7 +1650,6 @@ private fun PosterCardFrame(
                 )
         )
 
-        // Top-left Watched toggle circle (fixed green tick when watched)
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -1528,7 +1676,6 @@ private fun PosterCardFrame(
             )
         }
 
-        // Top-right "★ 7.4" frosted rounded badge
         if (rating != null && rating > 0.0) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -1559,7 +1706,6 @@ private fun PosterCardFrame(
             }
         }
 
-        // Bottom Bright Title & Release Year inside poster
         Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
@@ -1586,7 +1732,6 @@ private fun PosterCardFrame(
             }
         }
 
-        // Thin fixed Green Progress Bar at very bottom of poster
         if (progressFraction > 0.01f) {
             LinearProgressIndicator(
                 progress = { progressFraction.coerceIn(0f, 1f) },
@@ -1743,7 +1888,8 @@ private fun UltraSearchTab(
     onOpenMovie: (MediaItem) -> Unit,
     onOpenSeries: (SeriesGroup) -> Unit,
     onToggleWatched: (uriString: String, watched: Boolean) -> Unit,
-    onToggleSeriesWatched: (SeriesGroup, Boolean) -> Unit
+    onToggleSeriesWatched: (SeriesGroup, Boolean) -> Unit,
+    onLongPressMedia: (MediaItem) -> Unit = {}
 ) {
     val trimmed = query.trim().lowercase(Locale.ROOT)
     val safeCols = gridColumns.coerceIn(2, 3)
@@ -1815,6 +1961,7 @@ private fun UltraSearchTab(
                                 borderColor = palette.borderTint,
                                 onToggleWatched = { watched -> onToggleSeriesWatched(group, watched) },
                                 onClick = { onOpenSeries(group) },
+                                onLongClick = { group.episodes.firstOrNull()?.let(onLongPressMedia) },
                                 modifier = Modifier.weight(1f)
                             )
                         } else {
@@ -1846,6 +1993,7 @@ private fun UltraSearchTab(
                                 borderColor = palette.borderTint,
                                 onToggleWatched = { watched -> onToggleWatched(movie.uriString, watched) },
                                 onClick = { onOpenMovie(movie) },
+                                onLongClick = { onLongPressMedia(movie) },
                                 modifier = Modifier.weight(1f)
                             )
                         } else {
