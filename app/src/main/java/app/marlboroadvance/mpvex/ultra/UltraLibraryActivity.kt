@@ -231,6 +231,10 @@ class UltraLibraryActivity : ComponentActivity() {
                 currentDetail != null -> {
                     UltraDetailScreen(
                         target = currentDetail,
+                        adaptiveColorEnabled = adaptiveColorEnabled,
+                        accentThemeMode = accentThemeMode,
+                        glowIntensity = glowIntensity,
+                        initialAccentColor = activeAccentColor,
                         onBack = { detailTarget = null },
                         onPlayMedia = { item ->
                             val seriesEpisodes = if (currentDetail is UltraDetailTarget.Series) {
