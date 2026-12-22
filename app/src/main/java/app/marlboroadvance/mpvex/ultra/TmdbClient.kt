@@ -1,5 +1,6 @@
 package app.marlboroadvance.mpvex.ultra
 
+import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -7,16 +8,22 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 
 object TmdbClient {
 
-    private const val POSTER_BASE = "https://image.tmdb.org/t/p/w500"
-    private const val BACKDROP_BASE = "https://image.tmdb.org/t/p/w780"
+    private const val POSTER_BASE = "https://image.tmdb.org/t/p/w780"
+    private const val BACKDROP_BASE = "https://image.tmdb.org/t/p/w1280"
     private const val PROFILE_BASE = "https://image.tmdb.org/t/p/w185"
     private const val STILL_BASE = "https://image.tmdb.org/t/p/w500"
 
+    private const val CACHE_PREFS_NAME = "mpvex_ultra_tmdb_detail_cache"
+
     private const val DEFAULT_READ_ACCESS_TOKEN =
         "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiIyNGJjYzA0MDJmMDFjMWJiMjk3Nzc2NmNiODBiOTQ2YyIsIm5iZiI6MTc5NjIwOTc1My44NjcsInN1YiI6IjZiMGZmYzU5NmQzMWMxOWNkZTlkYTM0NSIsInNjb3BlcyI6WyJhcGlfcmVhZCJdLCJ2ZXJzaW9uIjoxfQ.ixXUtubPJhzD00tTLqIkWj3mP7N5IoxqEc1A14mbO3M"
+
+    private val detailsMemoryCache = ConcurrentHashMap<String, TmdbDetails>()
+    private val seasonMemoryCache = ConcurrentHashMap<String, List<TmdbEpisodeMeta>>()
 
     suspend fun searchMeta(
         query: String,
@@ -52,6 +59,9 @@ object TmdbClient {
         bearerToken: String = DEFAULT_READ_ACCESS_TOKEN
     ): TmdbDetails? = withContext(Dispatchers.IO) {
         if (tmdbId <= 0) return@withContext null
+        val cacheKey = "${kind.name}:$tmdbId"
+        detailsMemoryCache[cacheKey]?.let { return@withContext it }
+
         val endpoint = if (kind == MediaKind.SERIES_EPISODE) "tv" else "movie"
         val json = getJson(
             "https://api.themoviedb.org/3/$endpoint/$tmdbId?append_to_response=credits",
@@ -126,7 +136,7 @@ object TmdbClient {
             }
         }
 
-        TmdbDetails(
+        val parsed = TmdbDetails(
             id = tmdbId,
             genres = genres,
             runtimeMinutes = runtime,
@@ -135,20 +145,35 @@ object TmdbClient {
             cast = cast,
             seasons = seasons
         )
+        detailsMemoryCache[cacheKey] = parsed
+        parsed
     }
 
     suspend fun fetchSeasonEpisodes(
         tvId: Int,
         seasonNumber: Int,
-        bearerToken: String = DEFAULT_READ_ACCESS_TOKEN
+        bearerToken: String = DEFAULT_READ_ACCESS_TOKEN,
+        context: Context? = null
     ): List<TmdbEpisodeMeta> = withContext(Dispatchers.IO) {
         if (tvId <= 0 || seasonNumber < 0) return@withContext emptyList()
+        val cacheKey = "season_${tvId}_$seasonNumber"
+
+        seasonMemoryCache[cacheKey]?.let { return@withContext it }
+
+        if (context != null) {
+            val diskCached = loadSeasonCache(context, cacheKey)
+            if (diskCached.isNotEmpty()) {
+                seasonMemoryCache[cacheKey] = diskCached
+                return@withContext diskCached
+            }
+        }
+
         val json = getJson(
             "https://api.themoviedb.org/3/tv/$tvId/season/$seasonNumber",
             bearerToken
         ) ?: return@withContext emptyList()
         val episodes = json.optJSONArray("episodes") ?: return@withContext emptyList()
-        buildList {
+        val parsed = buildList {
             for (i in 0 until episodes.length()) {
                 val e = episodes.optJSONObject(i) ?: continue
                 val epNum = e.optInt("episode_number", -1)
@@ -173,6 +198,62 @@ object TmdbClient {
                 )
             }
         }
+
+        if (parsed.isNotEmpty()) {
+            seasonMemoryCache[cacheKey] = parsed
+            if (context != null) {
+                saveSeasonCache(context, cacheKey, parsed)
+            }
+        }
+        parsed
+    }
+
+    private fun loadSeasonCache(context: Context, key: String): List<TmdbEpisodeMeta> {
+        val raw = context.getSharedPreferences(CACHE_PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(key, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val ratingRaw = if (obj.isNull("voteAverage")) Double.NaN else obj.optDouble("voteAverage", Double.NaN)
+                    val runtimeRaw = if (obj.isNull("runtimeMinutes")) 0 else obj.optInt("runtimeMinutes", 0)
+                    add(
+                        TmdbEpisodeMeta(
+                            seasonNumber = obj.optInt("seasonNumber", 0),
+                            episodeNumber = obj.optInt("episodeNumber", 0),
+                            name = obj.optString("name", ""),
+                            overview = obj.optString("overview").takeIf { it.isNotBlank() && it != "null" },
+                            airDate = obj.optString("airDate").takeIf { it.isNotBlank() && it != "null" },
+                            runtimeMinutes = runtimeRaw.takeIf { it > 0 },
+                            voteAverage = ratingRaw.takeIf { !it.isNaN() && it > 0.0 },
+                            stillPath = obj.optString("stillPath").takeIf { it.isNotBlank() && it != "null" }
+                        )
+                    )
+                }
+            }
+        }.getOrElse { emptyList() }
+    }
+
+    private fun saveSeasonCache(context: Context, key: String, list: List<TmdbEpisodeMeta>) {
+        val arr = JSONArray()
+        for (ep in list) {
+            val obj = JSONObject().apply {
+                put("seasonNumber", ep.seasonNumber)
+                put("episodeNumber", ep.episodeNumber)
+                put("name", ep.name)
+                put("overview", ep.overview ?: JSONObject.NULL)
+                put("airDate", ep.airDate ?: JSONObject.NULL)
+                if (ep.runtimeMinutes != null) put("runtimeMinutes", ep.runtimeMinutes) else put("runtimeMinutes", JSONObject.NULL)
+                if (ep.voteAverage != null) put("voteAverage", ep.voteAverage) else put("voteAverage", JSONObject.NULL)
+                put("stillPath", ep.stillPath ?: JSONObject.NULL)
+            }
+            arr.put(obj)
+        }
+        context.getSharedPreferences(CACHE_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(key, arr.toString())
+            .apply()
     }
 
     private fun getJson(urlString: String, bearerToken: String): JSONObject? {
