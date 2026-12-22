@@ -117,6 +117,29 @@ class UltraLibraryActivity : ComponentActivity() {
                     }.getOrDefault(emptyList())
                 }
 
+                // Step 1: Instant local scan using already-cached metadata so UI & poster prefetch start right away
+                if (!hasScannedOnce) {
+                    val cachedScan = runCatching {
+                        UltraLibraryScanner.scanLibrary(
+                            context = applicationContext,
+                            enrichWithTmdb = false,
+                            maxTmdbLookups = 0,
+                            hideNonMediaClips = hideShortClips,
+                            requireMetadata = false,
+                            mpvPlaybackStates = mpvStates
+                        )
+                    }.getOrNull()
+
+                    if (cachedScan != null && (cachedScan.movies.isNotEmpty() || cachedScan.series.isNotEmpty())) {
+                        hasScannedOnce = true
+                        libraryState = cachedScan.copy(isLoading = false)
+                        scope.launch(Dispatchers.IO) {
+                            UltraImagePrefetcher.prefetchLibrary(applicationContext, cachedScan)
+                        }
+                    }
+                }
+
+                // Step 2: Background metadata enrichment for any newly added videos, then prefetch new images
                 val result = runCatching {
                     UltraLibraryScanner.scanLibrary(
                         context = applicationContext,
@@ -141,6 +164,9 @@ class UltraLibraryActivity : ComponentActivity() {
                             updated?.let { UltraDetailTarget.Series(it) } ?: current
                         }
                         null -> null
+                    }
+                    scope.launch(Dispatchers.IO) {
+                        UltraImagePrefetcher.prefetchLibrary(applicationContext, scanned)
                     }
                 }.onFailure { err ->
                     libraryState = libraryState.copy(
@@ -217,10 +243,12 @@ class UltraLibraryActivity : ComponentActivity() {
                         },
                         onClearMetadataCache = {
                             prefsStore.clearMetadataCaches()
+                            UltraImagePrefetcher.clearSessionTracking()
                             scope.launch { runScan(requestIfMissing = false) }
                         },
                         onClearManualOverrides = {
                             prefsStore.clearAllManualOverrides()
+                            UltraImagePrefetcher.clearSessionTracking()
                             scope.launch { runScan(requestIfMissing = false) }
                         },
                         onOpenStoragePermissions = { openAppPermissionSettings() },
@@ -254,10 +282,12 @@ class UltraLibraryActivity : ComponentActivity() {
                         },
                         onApplyManualOverride = { key, meta ->
                             prefsStore.saveManualOverride(key, meta)
+                            UltraImagePrefetcher.clearSessionTracking()
                             scope.launch { runScan(requestIfMissing = false) }
                         },
                         onClearManualOverride = { key ->
                             prefsStore.clearManualOverride(key)
+                            UltraImagePrefetcher.clearSessionTracking()
                             scope.launch { runScan(requestIfMissing = false) }
                         },
                         onOpenInFileExplorer = { item ->
