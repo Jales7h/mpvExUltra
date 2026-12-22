@@ -19,8 +19,8 @@ android {
     applicationIdSuffix = ".ultra"
     minSdk = 26
     targetSdk = 36
-    versionCode = 131
-    versionName = "1.3.1"
+    versionCode = 132
+    versionName = "1.3.2"
 
     vectorDrawables {
       useSupportLibrary = true
@@ -36,7 +36,7 @@ android {
     create("standard") {
       dimension = "distribution"
       isDefault = true
-      buildConfigField("boolean", "ENABLE_UPDATE_FEATURE", "true")
+      buildConfigField("boolean", "ENABLE_UPDATE_FEATURE", "false")
       buildConfigField("boolean", "SCOPED_STORAGE_ONLY", "false")
     }
 
@@ -209,7 +209,7 @@ dependencies {
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.okhttp)
   implementation("io.coil-kt:coil-compose:2.7.0")
-  
+
 
   implementation(libs.truetype.parser)
   implementation(libs.fsaf)
