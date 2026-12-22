@@ -23,7 +23,8 @@ import java.util.Locale
 
 object UltraLibraryScanner {
 
-    private const val MAX_CONCURRENT_LOOKUPS = 5
+    private const val MAX_CONCURRENT_LOOKUPS = 10
+    private const val FIRST_BATCH_SIZE = 4
 
     private val videoExtensions = setOf(
         "mp4", "mkv", "avi", "mov", "webm", "m4v", "wmv", "flv", "ts", "m2ts", "3gp", "mpg", "mpeg", "rmvb"
@@ -245,7 +246,8 @@ object UltraLibraryScanner {
         hideNonMediaClips: Boolean = true,
         requireMetadata: Boolean = true,
         mpvPlaybackStates: List<PlaybackStateEntity> = emptyList(),
-        deepScan: Boolean = enrichWithTmdb
+        deepScan: Boolean = enrichWithTmdb,
+        onPartialUpdate: (suspend (UltraLibraryState) -> Unit)? = null
     ): UltraLibraryState = withContext(Dispatchers.IO) {
         try {
             val prefsStore = UltraPrefsStore(context)
@@ -295,42 +297,36 @@ object UltraLibraryScanner {
                 )
             }
 
+            val strictMetaFilter = enrichWithTmdb && requireMetadata
+
             val enrichedItems = if (enrichWithTmdb) {
-                enrichMetadata(context, withLocalState, cachedTmdb, maxTmdbLookups)
+                enrichMetadataProgressive(
+                    context = context,
+                    items = withLocalState,
+                    cachedTmdb = cachedTmdb,
+                    maxLookups = maxTmdbLookups,
+                    onBatchReady = { updatedItems ->
+                        if (onPartialUpdate != null) {
+                            onPartialUpdate(
+                                buildState(
+                                    items = updatedItems,
+                                    overrides = overrides,
+                                    hideNonMediaClips = hideNonMediaClips,
+                                    strictMetaFilter = strictMetaFilter
+                                )
+                            )
+                        }
+                    }
+                )
             } else {
                 withLocalState
             }
 
-            val strictMetaFilter = enrichWithTmdb && requireMetadata
-
-            val movies = enrichedItems
-                .filter { item ->
-                    item.kind == MediaKind.MOVIE &&
-                        (!hideNonMediaClips || !isNonMediaClip(item)) &&
-                        (!strictMetaFilter || item.tmdb != null)
-                }
-                .sortedBy { (it.tmdb?.title ?: it.displayTitle).lowercase(Locale.ROOT) }
-
-            val series = buildSeriesGroups(enrichedItems, overrides)
-                .filter { group -> !strictMetaFilter || group.tmdb != null }
-
-            val matchedSeriesKeys = series.map { it.key }.toHashSet()
-
-            val continueWatching = enrichedItems
-                .filter { item ->
-                    item.kind != MediaKind.OTHER &&
-                        item.progress?.isInProgress == true &&
-                        (!strictMetaFilter || item.tmdb != null || item.seriesKey in matchedSeriesKeys)
-                }
-                .sortedByDescending { it.progress?.lastPlayedEpochMs ?: 0L }
-
-            UltraLibraryState(
-                isLoading = false,
-                movies = movies,
-                series = series,
-                continueWatching = continueWatching,
-                watchlistKeys = emptySet(),
-                errorMessage = null
+            buildState(
+                items = enrichedItems,
+                overrides = overrides,
+                hideNonMediaClips = hideNonMediaClips,
+                strictMetaFilter = strictMetaFilter
             )
         } catch (e: Exception) {
             UltraLibraryState(
@@ -342,6 +338,43 @@ object UltraLibraryScanner {
                 errorMessage = e.message ?: "Failed to scan local library"
             )
         }
+    }
+
+    private fun buildState(
+        items: List<MediaItem>,
+        overrides: Map<String, TmdbMeta>,
+        hideNonMediaClips: Boolean,
+        strictMetaFilter: Boolean
+    ): UltraLibraryState {
+        val movies = items
+            .filter { item ->
+                item.kind == MediaKind.MOVIE &&
+                    (!hideNonMediaClips || !isNonMediaClip(item)) &&
+                    (!strictMetaFilter || item.tmdb != null)
+            }
+            .sortedBy { (it.tmdb?.title ?: it.displayTitle).lowercase(Locale.ROOT) }
+
+        val series = buildSeriesGroups(items, overrides)
+            .filter { group -> !strictMetaFilter || group.tmdb != null }
+
+        val matchedSeriesKeys = series.map { it.key }.toHashSet()
+
+        val continueWatching = items
+            .filter { item ->
+                item.kind != MediaKind.OTHER &&
+                    item.progress?.isInProgress == true &&
+                    (!strictMetaFilter || item.tmdb != null || item.seriesKey in matchedSeriesKeys)
+            }
+            .sortedByDescending { it.progress?.lastPlayedEpochMs ?: 0L }
+
+        return UltraLibraryState(
+            isLoading = false,
+            movies = movies,
+            series = series,
+            continueWatching = continueWatching,
+            watchlistKeys = emptySet(),
+            errorMessage = null
+        )
     }
 
     private fun queryDeepFilesystem(
@@ -622,11 +655,12 @@ object UltraLibraryScanner {
         return items
     }
 
-    private suspend fun enrichMetadata(
+    private suspend fun enrichMetadataProgressive(
         context: Context,
         items: List<MediaItem>,
         cachedTmdb: LinkedHashMap<String, TmdbMeta>,
-        maxLookups: Int
+        maxLookups: Int,
+        onBatchReady: (suspend (List<MediaItem>) -> Unit)?
     ): List<MediaItem> {
         val pendingByKey = LinkedHashMap<String, LookupRequest>()
 
@@ -653,11 +687,19 @@ object UltraLibraryScanner {
             )
         }
 
-        var cacheDirty = false
-        if (pendingByKey.isNotEmpty()) {
-            val semaphore = Semaphore(MAX_CONCURRENT_LOOKUPS)
+        if (pendingByKey.isEmpty()) {
+            return applyCachedMeta(items, cachedTmdb)
+        }
+
+        val allRequests = pendingByKey.values.toList()
+        val firstBatch = allRequests.take(FIRST_BATCH_SIZE)
+        val remainingBatch = allRequests.drop(FIRST_BATCH_SIZE)
+        val semaphore = Semaphore(MAX_CONCURRENT_LOOKUPS)
+
+        suspend fun fetchBatch(batch: List<LookupRequest>): Boolean {
+            if (batch.isEmpty()) return false
             val fetchedPairs = coroutineScope {
-                pendingByKey.values.map { req ->
+                batch.map { req ->
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
                             val meta = fetchMetaForRequest(req)
@@ -666,19 +708,38 @@ object UltraLibraryScanner {
                     }
                 }.awaitAll()
             }
-
+            var dirty = false
             for ((key, meta) in fetchedPairs) {
                 if (meta != null) {
                     cachedTmdb[key] = meta.copy(isManualOverride = false)
-                    cacheDirty = true
+                    dirty = true
                 }
+            }
+            return dirty
+        }
+
+        // Batch 1: Push first 4 posters to UI immediately so the screen fills in 1-2 sec
+        val firstDirty = fetchBatch(firstBatch)
+        if (firstDirty) {
+            saveTmdbCache(context, cachedTmdb)
+            if (onBatchReady != null) {
+                onBatchReady(applyCachedMeta(items, cachedTmdb))
             }
         }
 
-        if (cacheDirty) {
+        // Batch 2: Fetch remaining posters in parallel at full speed
+        val restDirty = fetchBatch(remainingBatch)
+        if (restDirty) {
             saveTmdbCache(context, cachedTmdb)
         }
 
+        return applyCachedMeta(items, cachedTmdb)
+    }
+
+    private fun applyCachedMeta(
+        items: List<MediaItem>,
+        cachedTmdb: Map<String, TmdbMeta>
+    ): List<MediaItem> {
         return items.map { item ->
             if (item.kind == MediaKind.OTHER || item.tmdb?.isManualOverride == true) {
                 item
