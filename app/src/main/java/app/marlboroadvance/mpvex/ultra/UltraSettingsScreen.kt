@@ -18,7 +18,10 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -40,8 +43,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -55,16 +61,38 @@ private val SettingsGreen = Color(0xFF22C55E)
 private val SettingsTextPrimary = Color(0xFFFFFFFF)
 private val SettingsTextMuted = Color(0xFFC8CAD4)
 
+private data class AccentPresetOption(
+    val key: String,
+    val label: String,
+    val swatch: Color
+)
+
+private val accentPresets = listOf(
+    AccentPresetOption("adaptive", "Auto", SettingsCyan),
+    AccentPresetOption("cyan", "Cyan", Color(0xFF26D0E8)),
+    AccentPresetOption("violet", "Violet", Color(0xFFC04CFF)),
+    AccentPresetOption("gold", "Gold", Color(0xFFFFD426)),
+    AccentPresetOption("rose", "Rose", Color(0xFFFF3B7F)),
+    AccentPresetOption("emerald", "Emerald", Color(0xFF1DF28A)),
+    AccentPresetOption("blue", "Blue", Color(0xFF3B9CFF))
+)
+
 @Composable
 fun UltraSettingsScreen(
     hideShortClips: Boolean,
     showRatings: Boolean,
     gridColumns: Int,
+    adaptiveColorEnabled: Boolean,
+    accentThemeMode: String,
+    glowIntensity: Int,
     hasStoragePermission: Boolean,
     onBack: () -> Unit,
     onToggleHideShortClips: (Boolean) -> Unit,
     onToggleShowRatings: (Boolean) -> Unit,
     onSelectGridColumns: (Int) -> Unit,
+    onToggleAdaptiveColor: (Boolean) -> Unit,
+    onSelectAccentThemeMode: (String) -> Unit,
+    onSelectGlowIntensity: (Int) -> Unit,
     onRescanLibrary: () -> Unit,
     onClearMetadataCache: () -> Unit,
     onClearManualOverrides: () -> Unit,
@@ -73,6 +101,15 @@ fun UltraSettingsScreen(
 ) {
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var statusNotice by remember { mutableStateOf<String?>(null) }
+
+    val activeAccent = remember(adaptiveColorEnabled, accentThemeMode) {
+        if (!adaptiveColorEnabled) {
+            SettingsCyan
+        } else {
+            accentPresets.firstOrNull { it.key == accentThemeMode }?.swatch ?: SettingsCyan
+        }
+    }
+    val onActiveAccent = if (activeAccent.luminance() > 0.48f) SettingsBlack else SettingsTextPrimary
 
     Box(
         modifier = Modifier
@@ -154,13 +191,14 @@ fun UltraSettingsScreen(
                 }
             }
 
-            item { SettingsGroupLabel("Library") }
+            item { SettingsGroupLabel("Library", activeAccent) }
 
             item {
                 SettingsActionCard(
                     icon = Icons.Filled.Refresh,
                     title = "Rescan Library",
                     subtitle = "Scan device videos and refresh posters",
+                    accentColor = activeAccent,
                     onClick = {
                         onRescanLibrary()
                         statusNotice = "Library scan started."
@@ -173,17 +211,195 @@ fun UltraSettingsScreen(
                     title = "Hide short & camera clips",
                     subtitle = "Ignore WhatsApp, DCIM, and clips under 3 min",
                     checked = hideShortClips,
+                    accentColor = activeAccent,
                     onCheckedChange = onToggleHideShortClips
                 )
             }
 
-            item { SettingsGroupLabel("Display") }
+            item { SettingsGroupLabel("Appearance & Glow", activeAccent) }
+
+            item {
+                SettingsToggleCard(
+                    title = "Adaptive color glow",
+                    subtitle = "Bright neon glow synced to the hero banner",
+                    checked = adaptiveColorEnabled,
+                    accentColor = activeAccent,
+                    onCheckedChange = onToggleAdaptiveColor
+                )
+            }
+
+            item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = SettingsCard,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(if (adaptiveColorEnabled) 1f else 0.45f)
+                        .border(1.dp, SettingsBorder, RoundedCornerShape(18.dp))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 14.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                            Text(
+                                text = "Glow color",
+                                color = SettingsTextPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Auto matches each banner, or pick a fixed glow",
+                                color = SettingsTextMuted,
+                                fontSize = 12.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(accentPresets, key = { it.key }) { preset ->
+                                val selected = accentThemeMode == preset.key
+                                val pillBg = if (selected) preset.swatch else Color(0xFF1E2028)
+                                val pillText = if (selected && preset.swatch.luminance() > 0.48f) {
+                                    SettingsBlack
+                                } else {
+                                    SettingsTextPrimary
+                                }
+
+                                Surface(
+                                    onClick = {
+                                        if (adaptiveColorEnabled) {
+                                            onSelectAccentThemeMode(preset.key)
+                                        }
+                                    },
+                                    enabled = adaptiveColorEnabled,
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = pillBg,
+                                    modifier = Modifier.border(
+                                        width = 1.dp,
+                                        color = if (selected) preset.swatch else Color.White.copy(alpha = 0.10f),
+                                        shape = RoundedCornerShape(999.dp)
+                                    )
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (preset.key == "adaptive") {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(12.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        Brush.linearGradient(
+                                                            listOf(
+                                                                Color(0xFF26D0E8),
+                                                                Color(0xFFC04CFF),
+                                                                Color(0xFFFFD426)
+                                                            )
+                                                        )
+                                                    )
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(12.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (selected) pillText.copy(alpha = 0.85f)
+                                                        else preset.swatch
+                                                    )
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(7.dp))
+                                        Text(
+                                            text = preset.label,
+                                            color = pillText,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = SettingsCard,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(if (adaptiveColorEnabled) 1f else 0.45f)
+                        .border(1.dp, SettingsBorder, RoundedCornerShape(18.dp))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text(
+                                text = "Glow strength",
+                                color = SettingsTextPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Bright is recommended for AMOLED",
+                                color = SettingsTextMuted,
+                                fontSize = 12.sp
+                            )
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                1 to "Soft",
+                                2 to "Bright",
+                                3 to "Ultra"
+                            ).forEach { (level, label) ->
+                                val active = glowIntensity == level
+                                Surface(
+                                    onClick = {
+                                        if (adaptiveColorEnabled) {
+                                            onSelectGlowIntensity(level)
+                                        }
+                                    },
+                                    enabled = adaptiveColorEnabled,
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (active) activeAccent else Color(0xFF1E2028)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (active) onActiveAccent else SettingsTextPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item { SettingsGroupLabel("Display", activeAccent) }
 
             item {
                 SettingsToggleCard(
                     title = "Show ratings on posters",
                     subtitle = "Display TMDB/AniList star score badge",
                     checked = showRatings,
+                    accentColor = activeAccent,
                     onCheckedChange = onToggleShowRatings
                 )
             }
@@ -224,11 +440,11 @@ fun UltraSettingsScreen(
                                 Surface(
                                     onClick = { onSelectGridColumns(cols) },
                                     shape = RoundedCornerShape(999.dp),
-                                    color = if (active) SettingsCyan else Color(0xFF1E2028)
+                                    color = if (active) activeAccent else Color(0xFF1E2028)
                                 ) {
                                     Text(
                                         text = "$cols",
-                                        color = if (active) SettingsBlack else SettingsTextPrimary,
+                                        color = if (active) onActiveAccent else SettingsTextPrimary,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
                                     )
@@ -239,13 +455,14 @@ fun UltraSettingsScreen(
                 }
             }
 
-            item { SettingsGroupLabel("Metadata & Cache") }
+            item { SettingsGroupLabel("Metadata & Cache", activeAccent) }
 
             item {
                 SettingsActionCard(
                     icon = Icons.Filled.DeleteOutline,
                     title = "Clear TMDB & Episode cache",
                     subtitle = "Force fresh poster and episode image scraping",
+                    accentColor = activeAccent,
                     onClick = {
                         onClearMetadataCache()
                         statusNotice = "Metadata cache cleared. Rescanning..."
@@ -258,6 +475,7 @@ fun UltraSettingsScreen(
                     icon = Icons.Filled.DeleteOutline,
                     title = "Reset manual matches",
                     subtitle = "Remove all custom 'Select data' overrides",
+                    accentColor = activeAccent,
                     onClick = {
                         onClearManualOverrides()
                         statusNotice = "Manual overrides reset."
@@ -265,13 +483,14 @@ fun UltraSettingsScreen(
                 )
             }
 
-            item { SettingsGroupLabel("Storage & Player") }
+            item { SettingsGroupLabel("Storage & Player", activeAccent) }
 
             item {
                 SettingsActionCard(
                     icon = Icons.Filled.FolderOpen,
                     title = "Storage access",
                     subtitle = if (hasStoragePermission) "Granted — tap to manage in Android settings" else "Missing — tap to grant permission",
+                    accentColor = activeAccent,
                     onClick = onOpenStoragePermissions
                 )
             }
@@ -281,6 +500,7 @@ fun UltraSettingsScreen(
                     icon = Icons.Filled.Tune,
                     title = "Player Settings",
                     subtitle = "Subtitles, decoder, audio, gestures & controls",
+                    accentColor = activeAccent,
                     onClick = onOpenPlayerSettings
                 )
             }
@@ -289,10 +509,10 @@ fun UltraSettingsScreen(
 }
 
 @Composable
-private fun SettingsGroupLabel(text: String) {
+private fun SettingsGroupLabel(text: String, accentColor: Color = SettingsCyan) {
     Text(
         text = text.uppercase(),
-        color = SettingsCyan,
+        color = accentColor,
         fontSize = 12.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = 1.2.sp,
@@ -305,6 +525,7 @@ private fun SettingsToggleCard(
     title: String,
     subtitle: String,
     checked: Boolean,
+    accentColor: Color = SettingsCyan,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Surface(
@@ -339,8 +560,8 @@ private fun SettingsToggleCard(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
                 colors = SwitchDefaults.colors(
-                    checkedThumbColor = SettingsBlack,
-                    checkedTrackColor = SettingsCyan
+                    checkedThumbColor = if (accentColor.luminance() > 0.48f) SettingsBlack else SettingsTextPrimary,
+                    checkedTrackColor = accentColor
                 )
             )
         }
@@ -352,6 +573,7 @@ private fun SettingsActionCard(
     icon: ImageVector,
     title: String,
     subtitle: String,
+    accentColor: Color = SettingsCyan,
     onClick: () -> Unit
 ) {
     Surface(
@@ -374,13 +596,13 @@ private fun SettingsActionCard(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(SettingsCyan.copy(alpha = 0.14f)),
+                    .background(accentColor.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = SettingsCyan,
+                    tint = accentColor,
                     modifier = Modifier.size(20.dp)
                 )
             }
