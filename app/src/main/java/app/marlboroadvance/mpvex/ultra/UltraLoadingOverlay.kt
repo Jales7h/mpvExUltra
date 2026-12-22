@@ -1,7 +1,6 @@
 package app.marlboroadvance.mpvex.ultra
 
 import android.os.Build
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,7 +13,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -48,40 +46,23 @@ fun GojoLoadingOverlay(
     }
 
     Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Color.Black),
+        modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.Center
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(220.dp)
-                    .background(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.22f),
-                                accentColor.copy(alpha = 0.14f),
-                                Color.Transparent
-                            )
-                        )
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(R.drawable.gojo_dance)
-                        .crossfade(false)
-                        .build(),
-                    imageLoader = gifImageLoader,
-                    contentDescription = "Loading library",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(190.dp)
-                )
-            }
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(R.drawable.gojo_dance)
+                    .crossfade(false)
+                    .build(),
+                imageLoader = gifImageLoader,
+                contentDescription = "Loading library",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(200.dp)
+            )
 
             Spacer(modifier = Modifier.height(12.dp))
 
