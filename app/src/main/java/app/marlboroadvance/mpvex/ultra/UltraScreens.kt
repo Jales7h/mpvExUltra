@@ -153,25 +153,25 @@ internal fun deriveUltraThemePalette(accent: Color, glowIntensity: Int): UltraTh
     android.graphics.Color.colorToHSV(accent.toArgb(), hsv)
     val hue = hsv[0]
     val isYellowGreen = hue in 42f..170f
-    val hueDim = if (isYellowGreen) 0.80f else 1.0f
+    val hueDim = if (isYellowGreen) 0.82f else 1.0f
 
     val baseVal = when (glowIntensity.coerceIn(1, 3)) {
-        1 -> 0.17f * hueDim
-        3 -> 0.42f * hueDim
-        else -> 0.30f * hueDim
+        1 -> 0.22f * hueDim
+        3 -> 0.50f * hueDim
+        else -> 0.38f * hueDim
     }
     val baseSat = when (glowIntensity.coerceIn(1, 3)) {
-        1 -> 0.56f
-        3 -> 0.74f
-        else -> 0.68f
+        1 -> 0.64f
+        3 -> 0.86f
+        else -> 0.78f
     }
 
     val bgTop = Color(
         android.graphics.Color.HSVToColor(
             floatArrayOf(
                 hue,
-                (baseSat * 1.04f).coerceAtMost(0.84f),
-                (baseVal * 1.14f).coerceAtMost(0.47f)
+                (baseSat * 1.06f).coerceAtMost(0.92f),
+                (baseVal * 1.18f).coerceAtMost(0.58f)
             )
         )
     )
@@ -182,14 +182,14 @@ internal fun deriveUltraThemePalette(accent: Color, glowIntensity: Int): UltraTh
         android.graphics.Color.HSVToColor(
             floatArrayOf(
                 (hue + 14f) % 360f,
-                (baseSat * 0.96f).coerceAtMost(0.80f),
-                (baseVal * 0.70f).coerceAtLeast(0.09f)
+                (baseSat * 0.98f).coerceAtMost(0.86f),
+                (baseVal * 0.78f).coerceAtLeast(0.14f)
             )
         )
     )
-    val cardSurface = lerp(Color(0xFF13141B), bgTop, 0.46f)
-    val glassBar = lerp(Color(0xFF181922), bgMid, 0.72f).copy(alpha = 0.90f)
-    val borderTint = lerp(Color.White, accent, 0.52f).copy(alpha = 0.24f)
+    val cardSurface = lerp(Color(0xFF13141B), bgTop, 0.56f)
+    val glassBar = lerp(Color(0xFF181922), bgMid, 0.78f).copy(alpha = 0.90f)
+    val borderTint = lerp(Color.White, accent, 0.60f).copy(alpha = 0.30f)
 
     return UltraThemePalette(
         bgTop = bgTop,
@@ -201,7 +201,7 @@ internal fun deriveUltraThemePalette(accent: Color, glowIntensity: Int): UltraTh
     )
 }
 
-private object HeroColorExtractor {
+internal object HeroColorExtractor {
     private val cache = ConcurrentHashMap<String, Color>()
 
     fun getCached(url: String): Color? = cache[url]
@@ -294,7 +294,7 @@ private object HeroColorExtractor {
                 ).toFloat()
                 if (avgHue < 0f) avgHue += 360f
 
-                val boostedSat = (bucketSatSum[bestBucket] / maxWeight).coerceIn(0.72f, 0.95f)
+                val boostedSat = (bucketSatSum[bestBucket] / maxWeight).coerceIn(0.78f, 0.98f)
                 val neonRgb = android.graphics.Color.HSVToColor(floatArrayOf(avgHue, boostedSat, 1.0f))
                 Color(neonRgb)
             }.getOrNull()
@@ -387,7 +387,7 @@ fun UltraLibraryScreen(
     val extractFromBanner = adaptiveColorEnabled && accentThemeMode == "adaptive"
     val heroUrls = remember(heroItems) { heroItems.mapNotNull { it.backdropUrl }.distinct() }
 
-    // Pre-extract ALL hero banner colors in parallel right away so swipes & auto-scrolls have zero delay
+    // Pre-extract ALL hero banner colors in parallel right away so swipes & auto-scrolls stay smooth
     LaunchedEffect(heroUrls, extractFromBanner) {
         if (!extractFromBanner || heroUrls.isEmpty()) return@LaunchedEffect
         coroutineScope {
@@ -497,9 +497,9 @@ fun UltraLibraryScreen(
         label = "ultra_orb_drift"
     )
     val orbAlpha = when (safeGlowLevel) {
-        1 -> 0.16f
-        3 -> 0.40f
-        else -> 0.28f
+        1 -> 0.22f
+        3 -> 0.50f
+        else -> 0.38f
     }
 
     Box(
@@ -528,25 +528,25 @@ fun UltraLibraryScreen(
                         brush = Brush.radialGradient(
                             colors = listOf(
                                 animatedAccent.copy(alpha = orbAlpha),
-                                animatedAccent.copy(alpha = orbAlpha * 0.28f),
+                                animatedAccent.copy(alpha = orbAlpha * 0.34f),
                                 Color.Transparent
                             ),
                             center = orb1Center,
-                            radius = size.width * 0.92f
+                            radius = size.width * 0.94f
                         ),
-                        radius = size.width * 0.92f,
+                        radius = size.width * 0.94f,
                         center = orb1Center
                     )
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                animatedAccent.copy(alpha = orbAlpha * 0.72f),
+                                animatedAccent.copy(alpha = orbAlpha * 0.78f),
                                 Color.Transparent
                             ),
                             center = orb2Center,
-                            radius = size.width * 0.85f
+                            radius = size.width * 0.88f
                         ),
-                        radius = size.width * 0.85f,
+                        radius = size.width * 0.88f,
                         center = orb2Center
                     )
                 } else {
@@ -879,14 +879,14 @@ private fun DynamicHeroBanner(
     }
 
     val heroTintAlpha = when (glowIntensity) {
-        1 -> 0.14f
-        3 -> 0.34f
-        else -> 0.24f
+        1 -> 0.20f
+        3 -> 0.44f
+        else -> 0.32f
     }
     val bloomAlpha = when (glowIntensity) {
-        1 -> 0.42f
-        3 -> 0.85f
-        else -> 0.64f
+        1 -> 0.52f
+        3 -> 0.95f
+        else -> 0.76f
     }
     val spreadX = when (glowIntensity) {
         1 -> 12f
@@ -899,12 +899,12 @@ private fun DynamicHeroBanner(
         else -> 12f
     }
     val eyebrowShadowBlur = when (glowIntensity) {
-        1 -> 12f
-        3 -> 28f
-        else -> 20f
+        1 -> 16f
+        3 -> 32f
+        else -> 24f
     }
     val onAccentColor = if (accentColor.luminance() > 0.48f) UltraBlack else UltraTextPrimary
-    val eyebrowColor = if (glowEnabled) lerp(accentColor, Color.White, 0.24f) else UltraCyan
+    val eyebrowColor = if (glowEnabled) lerp(accentColor, Color.White, 0.28f) else UltraCyan
 
     Box(
         modifier = Modifier
@@ -932,7 +932,7 @@ private fun DynamicHeroBanner(
                     )
                 }
 
-                // Seamless blend into the dynamic full-app canvas (zero hard black seam)
+                // Seamless blend into the dynamic full-app canvas
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -954,9 +954,9 @@ private fun DynamicHeroBanner(
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
-                                    0.0f to accentColor.copy(alpha = heroTintAlpha * 0.35f),
+                                    0.0f to accentColor.copy(alpha = heroTintAlpha * 0.40f),
                                     0.40f to Color.Transparent,
-                                    0.76f to accentColor.copy(alpha = heroTintAlpha * 0.80f),
+                                    0.76f to accentColor.copy(alpha = heroTintAlpha * 0.85f),
                                     1.0f to Color.Transparent
                                 )
                             )
@@ -974,7 +974,7 @@ private fun DynamicHeroBanner(
                         style = MaterialTheme.typography.labelSmall.copy(
                             shadow = if (glowEnabled) {
                                 Shadow(
-                                    color = accentColor.copy(alpha = 0.90f),
+                                    color = accentColor.copy(alpha = 0.95f),
                                     offset = Offset.Zero,
                                     blurRadius = eyebrowShadowBlur
                                 )
@@ -1026,7 +1026,7 @@ private fun DynamicHeroBanner(
                                             brush = Brush.radialGradient(
                                                 colors = listOf(
                                                     accentColor.copy(alpha = bloomAlpha),
-                                                    accentColor.copy(alpha = bloomAlpha * 0.42f),
+                                                    accentColor.copy(alpha = bloomAlpha * 0.46f),
                                                     Color.Transparent
                                                 ),
                                                 center = Offset(size.width / 2f, size.height / 2f),
@@ -1072,7 +1072,7 @@ private fun DynamicHeroBanner(
                                     .size(44.dp)
                                     .border(
                                         1.dp,
-                                        if (glowEnabled) accentColor.copy(alpha = 0.45f) else UltraBorder,
+                                        if (glowEnabled) accentColor.copy(alpha = 0.55f) else UltraBorder,
                                         CircleShape
                                     )
                             ) {
@@ -1112,7 +1112,7 @@ private fun DynamicHeroBanner(
                                             .clip(CircleShape)
                                             .background(
                                                 when {
-                                                    active && glowEnabled -> lerp(accentColor, Color.White, 0.30f)
+                                                    active && glowEnabled -> lerp(accentColor, Color.White, 0.34f)
                                                     active -> UltraTextPrimary
                                                     else -> UltraTextPrimary.copy(alpha = 0.35f)
                                                 }
@@ -1140,10 +1140,10 @@ private fun DynamicHeroBanner(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(if (glowEnabled) palette.bgTop.copy(alpha = 0.52f) else UltraBlack.copy(alpha = 0.55f))
+                    .background(if (glowEnabled) palette.bgTop.copy(alpha = 0.54f) else UltraBlack.copy(alpha = 0.55f))
                     .border(
                         1.dp,
-                        if (glowEnabled) accentColor.copy(alpha = 0.44f) else UltraBorder,
+                        if (glowEnabled) accentColor.copy(alpha = 0.55f) else UltraBorder,
                         CircleShape
                     )
             ) {
@@ -1486,7 +1486,7 @@ private fun FloatingUltraBottomBar(
         shadowElevation = 12.dp,
         modifier = modifier.border(
             1.dp,
-            if (glowEnabled) accentColor.copy(alpha = 0.36f) else UltraBorder,
+            if (glowEnabled) accentColor.copy(alpha = 0.48f) else UltraBorder,
             RoundedCornerShape(999.dp)
         )
     ) {
