@@ -3,7 +3,10 @@ package app.marlboroadvance.mpvex.ultra
 import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
+import android.os.Environment
 import android.provider.MediaStore
+import app.marlboroadvance.mpvex.database.entities.PlaybackStateEntity
+import app.marlboroadvance.mpvex.utils.media.MediaIdentifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -52,6 +55,11 @@ object UltraLibraryScanner {
         val query: String,
         val kind: MediaKind,
         val sampleFileName: String
+    )
+
+    private data class ScannedRawItem(
+        val item: MediaItem,
+        val stablePath: String?
     )
 
     fun cleanTitle(rawName: String): String {
@@ -104,34 +112,41 @@ object UltraLibraryScanner {
         enrichWithTmdb: Boolean = true,
         maxTmdbLookups: Int = 50,
         hideNonMediaClips: Boolean = true,
-        requireMetadata: Boolean = true
+        requireMetadata: Boolean = true,
+        mpvPlaybackStates: List<PlaybackStateEntity> = emptyList()
     ): UltraLibraryState = withContext(Dispatchers.IO) {
         try {
             val prefsStore = UltraPrefsStore(context)
             val overrides = prefsStore.getAllManualOverrides()
-            val progressMap = prefsStore.getAllProgress()
-            val watchlistKeys = prefsStore.getWatchlistKeys()
+            val localProgressMap = prefsStore.getAllProgress()
+            val mpvStateMap = mpvPlaybackStates.associateBy { it.mediaTitle }
             val cachedTmdb = loadTmdbCache(context)
 
-            val rawItems = queryMediaStore(context, hideNonMediaClips)
-            if (rawItems.isEmpty()) {
+            val rawScanned = queryMediaStore(context, hideNonMediaClips)
+            if (rawScanned.isEmpty()) {
                 return@withContext UltraLibraryState(
                     isLoading = false,
                     movies = emptyList(),
                     series = emptyList(),
                     continueWatching = emptyList(),
-                    watchlistKeys = watchlistKeys,
+                    watchlistKeys = emptySet(),
                     errorMessage = null
                 )
             }
 
-            val withLocalState = rawItems.map { item ->
-                val progress = progressMap[item.uriString]
+            val withLocalState = rawScanned.map { scanned ->
+                val item = scanned.item
+                val syncedProgress = resolveSyncedProgress(
+                    item = item,
+                    stablePath = scanned.stablePath,
+                    localProgress = localProgressMap[item.uriString],
+                    mpvStateMap = mpvStateMap
+                )
                 val overrideMeta = findOverride(item, overrides)
                 val cacheKey = buildCacheKey(item)
                 val fallbackMeta = overrideMeta ?: cachedTmdb[cacheKey]
                 item.copy(
-                    progress = progress,
+                    progress = syncedProgress,
                     tmdb = fallbackMeta
                 )
             }
@@ -170,7 +185,7 @@ object UltraLibraryScanner {
                 movies = movies,
                 series = series,
                 continueWatching = continueWatching,
-                watchlistKeys = watchlistKeys,
+                watchlistKeys = emptySet(),
                 errorMessage = null
             )
         } catch (e: Exception) {
@@ -183,6 +198,48 @@ object UltraLibraryScanner {
                 errorMessage = e.message ?: "Failed to scan local library"
             )
         }
+    }
+
+    private fun resolveSyncedProgress(
+        item: MediaItem,
+        stablePath: String?,
+        localProgress: PlaybackProgress?,
+        mpvStateMap: Map<String, PlaybackStateEntity>
+    ): PlaybackProgress? {
+        val identifier = stablePath?.takeIf { it.isNotBlank() }?.let { path ->
+            runCatching { MediaIdentifier.forLocalPath(path) }.getOrNull()
+        }
+        val mpvState = (identifier?.let { mpvStateMap[it] })
+            ?: mpvStateMap[item.fileName]
+            ?: mpvStateMap[item.displayTitle]
+
+        if (mpvState == null) return localProgress
+
+        val mpvPosMs = mpvState.lastPosition.coerceAtLeast(0).toLong() * 1000L
+        val mpvTotalSec = (mpvState.lastPosition + mpvState.timeRemaining).coerceAtLeast(0)
+        val durationMs = (mpvTotalSec.toLong() * 1000L).takeIf { it > 0L }
+            ?: item.durationMs.takeIf { it > 0L }
+            ?: localProgress?.durationMs
+            ?: 0L
+
+        val completed = when {
+            localProgress?.completed == true -> true
+            mpvState.hasBeenWatched -> true
+            else -> false
+        }
+
+        if (mpvPosMs <= 0L && !completed) {
+            return localProgress
+        }
+
+        return PlaybackProgress(
+            uriString = item.uriString,
+            positionMs = if (completed && durationMs > 0L) durationMs else mpvPosMs,
+            durationMs = durationMs,
+            completed = completed,
+            lastPlayedEpochMs = localProgress?.lastPlayedEpochMs?.takeIf { it > 0L }
+                ?: System.currentTimeMillis()
+        )
     }
 
     private fun buildCacheKey(item: MediaItem): String {
@@ -223,17 +280,19 @@ object UltraLibraryScanner {
         return item.durationMs in 1L until 180_000L && item.tmdb == null && !yearRegex.containsMatchIn(stem)
     }
 
-    private fun queryMediaStore(context: Context, hideNonMediaClips: Boolean): List<MediaItem> {
+    private fun queryMediaStore(context: Context, hideNonMediaClips: Boolean): List<ScannedRawItem> {
         val collection: Uri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         val projection = arrayOf(
             MediaStore.Video.Media._ID,
             MediaStore.Video.Media.DISPLAY_NAME,
             MediaStore.Video.Media.SIZE,
             MediaStore.Video.Media.DURATION,
-            MediaStore.Video.Media.RELATIVE_PATH
+            MediaStore.Video.Media.RELATIVE_PATH,
+            MediaStore.Video.Media.DATA
         )
         val sortOrder = "${MediaStore.Video.Media.DATE_ADDED} DESC"
-        val items = mutableListOf<MediaItem>()
+        val items = mutableListOf<ScannedRawItem>()
+        val storageRoot = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
 
         context.contentResolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
             val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
@@ -241,6 +300,7 @@ object UltraLibraryScanner {
             val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
             val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
             val pathCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.RELATIVE_PATH)
+            val dataCol = cursor.getColumnIndex(MediaStore.Video.Media.DATA)
 
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idCol)
@@ -248,9 +308,19 @@ object UltraLibraryScanner {
                 val sizeBytes = cursor.getLong(sizeCol).coerceAtLeast(0L)
                 val durationMs = cursor.getLong(durationCol).coerceAtLeast(0L)
                 val relativePath = cursor.getString(pathCol).orEmpty()
+                val dataPath = if (dataCol != -1) cursor.getString(dataCol) else null
 
                 if (hideNonMediaClips && (isExcludedPath(relativePath) || isCameraOrJunkName(fileName))) {
                     continue
+                }
+
+                val stablePath = dataPath?.takeIf { it.isNotBlank() } ?: run {
+                    if (relativePath.isNotBlank()) {
+                        val rel = "$relativePath$fileName".trimStart('/')
+                        "$storageRoot/$rel"
+                    } else {
+                        null
+                    }
                 }
 
                 val contentUri = ContentUris.withAppendedId(collection, id)
@@ -292,17 +362,20 @@ object UltraLibraryScanner {
                     null
                 }
 
-                items += MediaItem(
-                    id = id.toString(),
-                    uriString = contentUri.toString(),
-                    fileName = fileName,
-                    displayTitle = title,
-                    kind = kind,
-                    sizeBytes = sizeBytes,
-                    durationMs = durationMs,
-                    seriesKey = seriesKey,
-                    seasonNumber = season,
-                    episodeNumber = episode
+                items += ScannedRawItem(
+                    item = MediaItem(
+                        id = id.toString(),
+                        uriString = contentUri.toString(),
+                        fileName = fileName,
+                        displayTitle = title,
+                        kind = kind,
+                        sizeBytes = sizeBytes,
+                        durationMs = durationMs,
+                        seriesKey = seriesKey,
+                        seasonNumber = season,
+                        episodeNumber = episode
+                    ),
+                    stablePath = stablePath
                 )
             }
         }
