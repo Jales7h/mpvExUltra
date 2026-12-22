@@ -7,7 +7,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -41,12 +43,32 @@ import kotlin.random.Random
 class UltraLibraryActivity : ComponentActivity() {
 
     private var onPermissionResultCallback: ((Boolean) -> Unit)? = null
+    private var onFolderPickedCallback: ((String) -> Unit)? = null
 
     private val mediaPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
             val granted = grants.values.any { it } || hasMediaReadPermission()
             onPermissionResultCallback?.invoke(granted)
             onPermissionResultCallback = null
+        }
+
+    private val folderPickerLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
+            if (treeUri != null) {
+                runCatching {
+                    contentResolver.takePersistableUriPermission(
+                        treeUri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+                val resolvedPath = resolveTreeUriToPath(treeUri)
+                if (!resolvedPath.isNullOrBlank()) {
+                    onFolderPickedCallback?.invoke(resolvedPath)
+                } else {
+                    Toast.makeText(this, "Could not resolve folder path", Toast.LENGTH_SHORT).show()
+                }
+            }
+            onFolderPickedCallback = null
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -65,7 +87,7 @@ class UltraLibraryActivity : ComponentActivity() {
             var libraryState by remember { mutableStateOf(UltraLibraryState(isLoading = true)) }
             var detailTarget by remember { mutableStateOf<UltraDetailTarget?>(null) }
             var showSettings by remember { mutableStateOf(false) }
-            var selectedTab by remember { mutableIntStateOf(0) } // 0 = Home, 1 = Movies, 2 = Shows, 3 = Search
+            var selectedTab by remember { mutableIntStateOf(0) }
             var permissionDenied by remember { mutableStateOf(false) }
 
             var hideShortClips by remember { mutableStateOf(prefsStore.isHideNonMediaClips()) }
@@ -74,6 +96,7 @@ class UltraLibraryActivity : ComponentActivity() {
             var adaptiveColorEnabled by remember { mutableStateOf(prefsStore.isAdaptiveColorEnabled()) }
             var accentThemeMode by remember { mutableStateOf(prefsStore.getAccentThemeMode()) }
             var glowIntensity by remember { mutableIntStateOf(prefsStore.getGlowIntensity()) }
+            var customFolders by remember { mutableStateOf(prefsStore.getCustomFolders()) }
             var activeAccentColor by remember {
                 mutableStateOf(resolvePresetAccent(prefsStore.getAccentThemeMode()))
             }
@@ -117,7 +140,6 @@ class UltraLibraryActivity : ComponentActivity() {
                     }.getOrDefault(emptyList())
                 }
 
-                // Step 1: Instant local scan using already-cached metadata so UI & poster prefetch start right away
                 if (!hasScannedOnce) {
                     val cachedScan = runCatching {
                         UltraLibraryScanner.scanLibrary(
@@ -139,7 +161,6 @@ class UltraLibraryActivity : ComponentActivity() {
                     }
                 }
 
-                // Step 2: Background metadata enrichment for any newly added videos, then prefetch new images
                 val result = runCatching {
                     UltraLibraryScanner.scanLibrary(
                         context = applicationContext,
@@ -157,11 +178,11 @@ class UltraLibraryActivity : ComponentActivity() {
                     detailTarget = when (val current = detailTarget) {
                         is UltraDetailTarget.Movie -> {
                             val updated = scanned.movies.firstOrNull { it.uriString == current.item.uriString }
-                            updated?.let { UltraDetailTarget.Movie(it) } ?: current
+                            updated?.let { UltraDetailTarget.Movie(it) }
                         }
                         is UltraDetailTarget.Series -> {
                             val updated = scanned.series.firstOrNull { it.key == current.group.key }
-                            updated?.let { UltraDetailTarget.Series(it) } ?: current
+                            updated?.let { UltraDetailTarget.Series(it) }
                         }
                         null -> null
                     }
@@ -176,11 +197,53 @@ class UltraLibraryActivity : ComponentActivity() {
                 }
             }
 
+            fun handleShareMedia(item: MediaItem) {
+                runCatching {
+                    val shareUri = UltraLibraryScanner.buildShareUri(this, item)
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "video/*"
+                        putExtra(Intent.EXTRA_STREAM, shareUri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivity(Intent.createChooser(intent, "Share video"))
+                }.onFailure {
+                    Toast.makeText(this, "Unable to share file", Toast.LENGTH_SHORT).show()
+                }
+            }
+
+            fun handleRenameMedia(item: MediaItem, newName: String) {
+                scope.launch {
+                    val (ok, _) = withContext(Dispatchers.IO) {
+                        UltraLibraryScanner.renameMediaFile(applicationContext, item, newName)
+                    }
+                    if (ok) {
+                        Toast.makeText(applicationContext, "Renamed", Toast.LENGTH_SHORT).show()
+                        runScan(requestIfMissing = false)
+                    } else {
+                        Toast.makeText(applicationContext, "Rename failed (check storage permission)", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+
+            fun handleDeleteMedia(item: MediaItem, closeDetail: Boolean = false) {
+                scope.launch {
+                    val ok = withContext(Dispatchers.IO) {
+                        UltraLibraryScanner.deleteMediaFile(applicationContext, item)
+                    }
+                    if (ok) {
+                        Toast.makeText(applicationContext, "Deleted", Toast.LENGTH_SHORT).show()
+                        if (closeDetail) detailTarget = null
+                        runScan(requestIfMissing = false)
+                    } else {
+                        Toast.makeText(applicationContext, "Delete failed (check storage permission)", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+
             LaunchedEffect(Unit) {
                 runScan(requestIfMissing = true)
             }
 
-            // Refresh progress/watched state whenever returning from PlayerActivity
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_RESUME && hasScannedOnce) {
@@ -191,7 +254,6 @@ class UltraLibraryActivity : ComponentActivity() {
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
 
-            // Step-by-step Back Navigation: Settings/Detail -> Current Tab -> Home -> Exit
             BackHandler(enabled = showSettings || detailTarget != null || selectedTab != 0) {
                 when {
                     showSettings -> showSettings = false
@@ -212,6 +274,7 @@ class UltraLibraryActivity : ComponentActivity() {
                         glowIntensity = glowIntensity,
                         adaptiveAccentColor = activeAccentColor,
                         hasStoragePermission = hasMediaReadPermission(),
+                        customFolders = customFolders,
                         onBack = { showSettings = false },
                         onToggleHideShortClips = { enabled ->
                             hideShortClips = enabled
@@ -237,6 +300,19 @@ class UltraLibraryActivity : ComponentActivity() {
                         onSelectGlowIntensity = { level ->
                             glowIntensity = level
                             prefsStore.setGlowIntensity(level)
+                        },
+                        onAddCustomFolder = {
+                            onFolderPickedCallback = { path ->
+                                prefsStore.addCustomFolder(path)
+                                customFolders = prefsStore.getCustomFolders()
+                                scope.launch { runScan(requestIfMissing = false) }
+                            }
+                            folderPickerLauncher.launch(null)
+                        },
+                        onRemoveCustomFolder = { path ->
+                            prefsStore.removeCustomFolder(path)
+                            customFolders = prefsStore.getCustomFolders()
+                            scope.launch { runScan(requestIfMissing = false) }
                         },
                         onRescanLibrary = {
                             scope.launch { runScan(requestIfMissing = true) }
@@ -292,6 +368,11 @@ class UltraLibraryActivity : ComponentActivity() {
                         },
                         onOpenInFileExplorer = { item ->
                             openInFileExplorer(item)
+                        },
+                        onRenameMedia = { item, newName -> handleRenameMedia(item, newName) },
+                        onShareMedia = { item -> handleShareMedia(item) },
+                        onDeleteMedia = { item ->
+                            handleDeleteMedia(item, closeDetail = currentDetail is UltraDetailTarget.Movie)
                         }
                     )
                 }
@@ -327,6 +408,9 @@ class UltraLibraryActivity : ComponentActivity() {
                             }
                             scope.launch { runScan(requestIfMissing = false) }
                         },
+                        onRenameMedia = { item, newName -> handleRenameMedia(item, newName) },
+                        onShareMedia = { item -> handleShareMedia(item) },
+                        onDeleteMedia = { item -> handleDeleteMedia(item, closeDetail = false) },
                         onRescan = {
                             if (permissionDenied) {
                                 openAppPermissionSettings()
@@ -339,6 +423,21 @@ class UltraLibraryActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    private fun resolveTreeUriToPath(treeUri: Uri): String? {
+        return runCatching {
+            val docId = DocumentsContract.getTreeDocumentId(treeUri)
+            val parts = docId.split(":")
+            val type = parts.getOrNull(0) ?: return null
+            val rel = parts.getOrNull(1).orEmpty()
+            if (type.equals("primary", ignoreCase = true)) {
+                val root = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
+                if (rel.isBlank()) root else "$root/$rel"
+            } else {
+                null
+            }
+        }.getOrNull()
     }
 
     private fun hasMediaReadPermission(): Boolean {
