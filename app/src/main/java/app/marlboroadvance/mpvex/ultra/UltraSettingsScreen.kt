@@ -1,5 +1,12 @@
 package app.marlboroadvance.mpvex.ultra
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -45,6 +52,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -52,6 +61,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.sin
 
 private val SettingsBlack = Color(0xFF000000)
 private val SettingsCard = Color(0xFF121318)
@@ -61,22 +71,6 @@ private val SettingsGreen = Color(0xFF22C55E)
 private val SettingsTextPrimary = Color(0xFFFFFFFF)
 private val SettingsTextMuted = Color(0xFFC8CAD4)
 
-private data class AccentPresetOption(
-    val key: String,
-    val label: String,
-    val swatch: Color
-)
-
-private val accentPresets = listOf(
-    AccentPresetOption("adaptive", "Auto", SettingsCyan),
-    AccentPresetOption("cyan", "Cyan", Color(0xFF26D0E8)),
-    AccentPresetOption("violet", "Violet", Color(0xFFC04CFF)),
-    AccentPresetOption("gold", "Gold", Color(0xFFFFD426)),
-    AccentPresetOption("rose", "Rose", Color(0xFFFF3B7F)),
-    AccentPresetOption("emerald", "Emerald", Color(0xFF1DF28A)),
-    AccentPresetOption("blue", "Blue", Color(0xFF3B9CFF))
-)
-
 @Composable
 fun UltraSettingsScreen(
     hideShortClips: Boolean,
@@ -85,6 +79,7 @@ fun UltraSettingsScreen(
     adaptiveColorEnabled: Boolean,
     accentThemeMode: String,
     glowIntensity: Int,
+    adaptiveAccentColor: Color = SettingsCyan,
     hasStoragePermission: Boolean,
     onBack: () -> Unit,
     onToggleHideShortClips: (Boolean) -> Unit,
@@ -102,19 +97,98 @@ fun UltraSettingsScreen(
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var statusNotice by remember { mutableStateOf<String?>(null) }
 
-    val activeAccent = remember(adaptiveColorEnabled, accentThemeMode) {
-        if (!adaptiveColorEnabled) {
-            SettingsCyan
-        } else {
-            accentPresets.firstOrNull { it.key == accentThemeMode }?.swatch ?: SettingsCyan
+    val targetAccent = remember(adaptiveColorEnabled, accentThemeMode, adaptiveAccentColor) {
+        when {
+            !adaptiveColorEnabled -> SettingsCyan
+            accentThemeMode == "adaptive" -> adaptiveAccentColor
+            else -> resolvePresetAccent(accentThemeMode)
         }
     }
+    val activeAccent by animateColorAsState(
+        targetValue = targetAccent,
+        animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
+        label = "settings_accent"
+    )
     val onActiveAccent = if (activeAccent.luminance() > 0.48f) SettingsBlack else SettingsTextPrimary
+
+    val rawPalette = remember(targetAccent, glowIntensity) {
+        deriveUltraThemePalette(targetAccent, glowIntensity)
+    }
+    val bgTop by animateColorAsState(
+        targetValue = if (adaptiveColorEnabled) rawPalette.bgTop else SettingsBlack,
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        label = "settings_bg_top"
+    )
+    val bgMid by animateColorAsState(
+        targetValue = if (adaptiveColorEnabled) rawPalette.bgMid else SettingsBlack,
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        label = "settings_bg_mid"
+    )
+    val bgBottom by animateColorAsState(
+        targetValue = if (adaptiveColorEnabled) rawPalette.bgBottom else SettingsBlack,
+        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        label = "settings_bg_bottom"
+    )
+    val cardBg by animateColorAsState(
+        targetValue = if (adaptiveColorEnabled) rawPalette.cardSurface else SettingsCard,
+        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
+        label = "settings_card_bg"
+    )
+    val cardBorder by animateColorAsState(
+        targetValue = if (adaptiveColorEnabled) rawPalette.borderTint else SettingsBorder,
+        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
+        label = "settings_card_border"
+    )
+
+    val motion = rememberInfiniteTransition(label = "settings_orb_motion")
+    val drift by motion.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 9_500, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "settings_drift"
+    )
+    val orbAlpha = when (glowIntensity.coerceIn(1, 3)) {
+        1 -> 0.14f
+        3 -> 0.34f
+        else -> 0.24f
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(SettingsBlack)
+            .drawBehind {
+                if (adaptiveColorEnabled) {
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0.0f to bgTop,
+                            0.46f to bgMid,
+                            1.0f to bgBottom
+                        )
+                    )
+                    val wave = sin(drift * Math.PI).toFloat()
+                    val center = Offset(
+                        x = size.width * (0.20f + 0.60f * drift),
+                        y = size.height * (0.28f + 0.18f * wave)
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                activeAccent.copy(alpha = orbAlpha),
+                                Color.Transparent
+                            ),
+                            center = center,
+                            radius = size.width * 0.90f
+                        ),
+                        radius = size.width * 0.90f,
+                        center = center
+                    )
+                } else {
+                    drawRect(color = SettingsBlack)
+                }
+            }
     ) {
         LazyColumn(
             modifier = Modifier
@@ -139,8 +213,8 @@ fun UltraSettingsScreen(
                     Surface(
                         onClick = onBack,
                         shape = CircleShape,
-                        color = SettingsCard,
-                        modifier = Modifier.border(1.dp, SettingsBorder, CircleShape)
+                        color = cardBg,
+                        modifier = Modifier.border(1.dp, cardBorder, CircleShape)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
@@ -199,6 +273,8 @@ fun UltraSettingsScreen(
                     title = "Rescan Library",
                     subtitle = "Scan device videos and refresh posters",
                     accentColor = activeAccent,
+                    cardColor = cardBg,
+                    borderColor = cardBorder,
                     onClick = {
                         onRescanLibrary()
                         statusNotice = "Library scan started."
@@ -212,6 +288,8 @@ fun UltraSettingsScreen(
                     subtitle = "Ignore WhatsApp, DCIM, and clips under 3 min",
                     checked = hideShortClips,
                     accentColor = activeAccent,
+                    cardColor = cardBg,
+                    borderColor = cardBorder,
                     onCheckedChange = onToggleHideShortClips
                 )
             }
@@ -221,9 +299,11 @@ fun UltraSettingsScreen(
             item {
                 SettingsToggleCard(
                     title = "Adaptive color glow",
-                    subtitle = "Bright neon glow synced to the hero banner",
+                    subtitle = "Full-app neon glow synced to the hero banner",
                     checked = adaptiveColorEnabled,
                     accentColor = activeAccent,
+                    cardColor = cardBg,
+                    borderColor = cardBorder,
                     onCheckedChange = onToggleAdaptiveColor
                 )
             }
@@ -231,11 +311,11 @@ fun UltraSettingsScreen(
             item {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = SettingsCard,
+                    color = cardBg,
                     modifier = Modifier
                         .fillMaxWidth()
                         .alpha(if (adaptiveColorEnabled) 1f else 0.45f)
-                        .border(1.dp, SettingsBorder, RoundedCornerShape(18.dp))
+                        .border(1.dp, cardBorder, RoundedCornerShape(18.dp))
                 ) {
                     Column(
                         modifier = Modifier
@@ -251,7 +331,7 @@ fun UltraSettingsScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Auto matches each banner, or pick a fixed glow",
+                                text = "Auto matches each banner, or pick from 11 neon colors",
                                 color = SettingsTextMuted,
                                 fontSize = 12.sp
                             )
@@ -261,7 +341,7 @@ fun UltraSettingsScreen(
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(accentPresets, key = { it.key }) { preset ->
+                            items(ultraAccentPresets, key = { it.key }) { preset ->
                                 val selected = accentThemeMode == preset.key
                                 val pillBg = if (selected) preset.swatch else Color(0xFF1E2028)
                                 val pillText = if (selected && preset.swatch.luminance() > 0.48f) {
@@ -281,7 +361,7 @@ fun UltraSettingsScreen(
                                     color = pillBg,
                                     modifier = Modifier.border(
                                         width = 1.dp,
-                                        color = if (selected) preset.swatch else Color.White.copy(alpha = 0.10f),
+                                        color = if (selected) preset.swatch else Color.White.copy(alpha = 0.12f),
                                         shape = RoundedCornerShape(999.dp)
                                     )
                                 ) {
@@ -333,11 +413,11 @@ fun UltraSettingsScreen(
             item {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = SettingsCard,
+                    color = cardBg,
                     modifier = Modifier
                         .fillMaxWidth()
                         .alpha(if (adaptiveColorEnabled) 1f else 0.45f)
-                        .border(1.dp, SettingsBorder, RoundedCornerShape(18.dp))
+                        .border(1.dp, cardBorder, RoundedCornerShape(18.dp))
                 ) {
                     Row(
                         modifier = Modifier
@@ -355,7 +435,7 @@ fun UltraSettingsScreen(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Bright is recommended for AMOLED",
+                                text = "Bright is recommended for balance",
                                 color = SettingsTextMuted,
                                 fontSize = 12.sp
                             )
@@ -400,6 +480,8 @@ fun UltraSettingsScreen(
                     subtitle = "Display TMDB/AniList star score badge",
                     checked = showRatings,
                     accentColor = activeAccent,
+                    cardColor = cardBg,
+                    borderColor = cardBorder,
                     onCheckedChange = onToggleShowRatings
                 )
             }
@@ -407,10 +489,10 @@ fun UltraSettingsScreen(
             item {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
-                    color = SettingsCard,
+                    color = cardBg,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, SettingsBorder, RoundedCornerShape(18.dp))
+                        .border(1.dp, cardBorder, RoundedCornerShape(18.dp))
                 ) {
                     Row(
                         modifier = Modifier
@@ -463,6 +545,8 @@ fun UltraSettingsScreen(
                     title = "Clear TMDB & Episode cache",
                     subtitle = "Force fresh poster and episode image scraping",
                     accentColor = activeAccent,
+                    cardColor = cardBg,
+                    borderColor = cardBorder,
                     onClick = {
                         onClearMetadataCache()
                         statusNotice = "Metadata cache cleared. Rescanning..."
@@ -476,6 +560,8 @@ fun UltraSettingsScreen(
                     title = "Reset manual matches",
                     subtitle = "Remove all custom 'Select data' overrides",
                     accentColor = activeAccent,
+                    cardColor = cardBg,
+                    borderColor = cardBorder,
                     onClick = {
                         onClearManualOverrides()
                         statusNotice = "Manual overrides reset."
@@ -491,6 +577,8 @@ fun UltraSettingsScreen(
                     title = "Storage access",
                     subtitle = if (hasStoragePermission) "Granted — tap to manage in Android settings" else "Missing — tap to grant permission",
                     accentColor = activeAccent,
+                    cardColor = cardBg,
+                    borderColor = cardBorder,
                     onClick = onOpenStoragePermissions
                 )
             }
@@ -501,6 +589,8 @@ fun UltraSettingsScreen(
                     title = "Player Settings",
                     subtitle = "Subtitles, decoder, audio, gestures & controls",
                     accentColor = activeAccent,
+                    cardColor = cardBg,
+                    borderColor = cardBorder,
                     onClick = onOpenPlayerSettings
                 )
             }
@@ -526,14 +616,16 @@ private fun SettingsToggleCard(
     subtitle: String,
     checked: Boolean,
     accentColor: Color = SettingsCyan,
+    cardColor: Color = SettingsCard,
+    borderColor: Color = SettingsBorder,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = SettingsCard,
+        color = cardColor,
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, SettingsBorder, RoundedCornerShape(18.dp))
+            .border(1.dp, borderColor, RoundedCornerShape(18.dp))
     ) {
         Row(
             modifier = Modifier
@@ -574,15 +666,17 @@ private fun SettingsActionCard(
     title: String,
     subtitle: String,
     accentColor: Color = SettingsCyan,
+    cardColor: Color = SettingsCard,
+    borderColor: Color = SettingsBorder,
     onClick: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = SettingsCard,
+        color = cardColor,
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .border(1.dp, SettingsBorder, RoundedCornerShape(18.dp))
+            .border(1.dp, borderColor, RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -596,7 +690,7 @@ private fun SettingsActionCard(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(accentColor.copy(alpha = 0.14f)),
+                    .background(accentColor.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
