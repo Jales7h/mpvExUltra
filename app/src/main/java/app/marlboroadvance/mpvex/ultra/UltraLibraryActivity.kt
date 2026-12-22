@@ -14,6 +14,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -24,6 +25,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.marlboroadvance.mpvex.MainActivity
 import app.marlboroadvance.mpvex.ui.player.PlayerActivity
 import kotlinx.coroutines.launch
@@ -50,10 +54,18 @@ class UltraLibraryActivity : ComponentActivity() {
 
         setContent {
             val scope = rememberCoroutineScope()
+            val lifecycleOwner = LocalLifecycleOwner.current
+
             var libraryState by remember { mutableStateOf(UltraLibraryState(isLoading = true)) }
             var detailTarget by remember { mutableStateOf<UltraDetailTarget?>(null) }
+            var showSettings by remember { mutableStateOf(false) }
             var selectedTab by remember { mutableIntStateOf(0) } // 0 = Home, 1 = Movies, 2 = Shows, 3 = Search
             var permissionDenied by remember { mutableStateOf(false) }
+
+            var hideShortClips by remember { mutableStateOf(prefsStore.isHideNonMediaClips()) }
+            var showRatings by remember { mutableStateOf(prefsStore.isShowRatings()) }
+            var gridColumns by remember { mutableIntStateOf(prefsStore.getGridColumns()) }
+            var hasScannedOnce by remember { mutableStateOf(false) }
 
             suspend fun runScan(requestIfMissing: Boolean = true) {
                 if (!hasMediaReadPermission()) {
@@ -82,19 +94,22 @@ class UltraLibraryActivity : ComponentActivity() {
                 }
 
                 permissionDenied = false
-                libraryState = libraryState.copy(isLoading = true, errorMessage = null)
+                if (!hasScannedOnce) {
+                    libraryState = libraryState.copy(isLoading = true, errorMessage = null)
+                }
 
                 val result = runCatching {
                     UltraLibraryScanner.scanLibrary(
                         context = applicationContext,
                         enrichWithTmdb = true,
                         maxTmdbLookups = 50,
-                        hideNonMediaClips = true,
+                        hideNonMediaClips = hideShortClips,
                         requireMetadata = false
                     )
                 }
 
                 result.onSuccess { scanned ->
+                    hasScannedOnce = true
                     libraryState = scanned.copy(isLoading = false)
                     detailTarget = when (val current = detailTarget) {
                         is UltraDetailTarget.Movie -> {
@@ -119,63 +134,121 @@ class UltraLibraryActivity : ComponentActivity() {
                 runScan(requestIfMissing = true)
             }
 
-            // Step-by-step Back Navigation: Detail -> Current Tab -> Home -> Exit
-            BackHandler(enabled = detailTarget != null || selectedTab != 0) {
+            // Refresh progress/watched state whenever returning from PlayerActivity
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME && hasScannedOnce) {
+                        scope.launch { runScan(requestIfMissing = false) }
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+
+            // Step-by-step Back Navigation: Settings/Detail -> Current Tab -> Home -> Exit
+            BackHandler(enabled = showSettings || detailTarget != null || selectedTab != 0) {
                 when {
+                    showSettings -> showSettings = false
                     detailTarget != null -> detailTarget = null
                     selectedTab != 0 -> selectedTab = 0
                 }
             }
 
             val currentDetail = detailTarget
-            if (currentDetail != null) {
-                UltraDetailScreen(
-                    target = currentDetail,
-                    onBack = { detailTarget = null },
-                    onPlayMedia = { item -> launchMediaItem(item) },
-                    onToggleWatched = { uri, watched ->
-                        prefsStore.markCompleted(uri, watched)
-                        scope.launch { runScan(requestIfMissing = false) }
-                    },
-                    onResetProgress = { uri ->
-                        prefsStore.resetProgress(uri)
-                        scope.launch { runScan(requestIfMissing = false) }
-                    },
-                    onApplyManualOverride = { key, meta ->
-                        prefsStore.saveManualOverride(key, meta)
-                        scope.launch { runScan(requestIfMissing = false) }
-                    },
-                    onClearManualOverride = { key ->
-                        prefsStore.clearManualOverride(key)
-                        scope.launch { runScan(requestIfMissing = false) }
-                    },
-                    onOpenInFileExplorer = { item ->
-                        openInFileExplorer(item)
-                    }
-                )
-            } else {
-                UltraLibraryScreen(
-                    state = libraryState,
-                    selectedTab = selectedTab,
-                    onSelectTab = { tab -> selectedTab = tab },
-                    onOpenMovie = { movie -> detailTarget = UltraDetailTarget.Movie(movie) },
-                    onPlayMedia = { item -> launchMediaItem(item) },
-                    onOpenSeries = { group -> detailTarget = UltraDetailTarget.Series(group) },
-                    onToggleWatchlist = { key ->
-                        prefsStore.toggleWatchlist(key)
-                        libraryState = libraryState.copy(
-                            watchlistKeys = prefsStore.getWatchlistKeys()
-                        )
-                    },
-                    onRescan = {
-                        if (permissionDenied) {
-                            openAppPermissionSettings()
-                        } else {
+            when {
+                showSettings -> {
+                    UltraSettingsScreen(
+                        hideShortClips = hideShortClips,
+                        showRatings = showRatings,
+                        gridColumns = gridColumns,
+                        hasStoragePermission = hasMediaReadPermission(),
+                        onBack = { showSettings = false },
+                        onToggleHideShortClips = { enabled ->
+                            hideShortClips = enabled
+                            prefsStore.setHideNonMediaClips(enabled)
+                            scope.launch { runScan(requestIfMissing = false) }
+                        },
+                        onToggleShowRatings = { enabled ->
+                            showRatings = enabled
+                            prefsStore.setShowRatings(enabled)
+                        },
+                        onSelectGridColumns = { cols ->
+                            gridColumns = cols
+                            prefsStore.setGridColumns(cols)
+                        },
+                        onRescanLibrary = {
                             scope.launch { runScan(requestIfMissing = true) }
+                        },
+                        onClearMetadataCache = {
+                            prefsStore.clearMetadataCaches()
+                            scope.launch { runScan(requestIfMissing = false) }
+                        },
+                        onClearManualOverrides = {
+                            prefsStore.clearAllManualOverrides()
+                            scope.launch { runScan(requestIfMissing = false) }
+                        },
+                        onOpenStoragePermissions = { openAppPermissionSettings() },
+                        onOpenMpvexApp = { openMpvexApp() }
+                    )
+                }
+
+                currentDetail != null -> {
+                    UltraDetailScreen(
+                        target = currentDetail,
+                        onBack = { detailTarget = null },
+                        onPlayMedia = { item -> launchMediaItem(item) },
+                        onToggleWatched = { uri, watched ->
+                            prefsStore.markCompleted(uri, watched)
+                            scope.launch { runScan(requestIfMissing = false) }
+                        },
+                        onResetProgress = { uri ->
+                            prefsStore.resetProgress(uri)
+                            scope.launch { runScan(requestIfMissing = false) }
+                        },
+                        onApplyManualOverride = { key, meta ->
+                            prefsStore.saveManualOverride(key, meta)
+                            scope.launch { runScan(requestIfMissing = false) }
+                        },
+                        onClearManualOverride = { key ->
+                            prefsStore.clearManualOverride(key)
+                            scope.launch { runScan(requestIfMissing = false) }
+                        },
+                        onOpenInFileExplorer = { item ->
+                            openInFileExplorer(item)
                         }
-                    },
-                    onOpenSettings = { openMpvexSettings() }
-                )
+                    )
+                }
+
+                else -> {
+                    UltraLibraryScreen(
+                        state = libraryState,
+                        selectedTab = selectedTab,
+                        showRatings = showRatings,
+                        gridColumns = gridColumns,
+                        onSelectTab = { tab -> selectedTab = tab },
+                        onOpenMovie = { movie -> detailTarget = UltraDetailTarget.Movie(movie) },
+                        onPlayMedia = { item -> launchMediaItem(item) },
+                        onOpenSeries = { group -> detailTarget = UltraDetailTarget.Series(group) },
+                        onToggleWatched = { uri, watched ->
+                            prefsStore.markCompleted(uri, watched)
+                            scope.launch { runScan(requestIfMissing = false) }
+                        },
+                        onToggleSeriesWatched = { group, watched ->
+                            group.episodes.forEach { ep ->
+                                prefsStore.markCompleted(ep.uriString, watched)
+                            }
+                            scope.launch { runScan(requestIfMissing = false) }
+                        },
+                        onRescan = {
+                            if (permissionDenied) {
+                                openAppPermissionSettings()
+                            } else {
+                                scope.launch { runScan(requestIfMissing = true) }
+                            }
+                        },
+                        onOpenSettings = { showSettings = true }
+                    )
+                }
             }
         }
     }
@@ -232,7 +305,7 @@ class UltraLibraryActivity : ComponentActivity() {
         runCatching { startActivity(Intent.createChooser(intent, "Open with")) }
     }
 
-    private fun openMpvexSettings() {
+    private fun openMpvexApp() {
         runCatching {
             startActivity(Intent(this, MainActivity::class.java))
         }
