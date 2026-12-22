@@ -69,6 +69,9 @@ class UltraLibraryActivity : ComponentActivity() {
             var hideShortClips by remember { mutableStateOf(prefsStore.isHideNonMediaClips()) }
             var showRatings by remember { mutableStateOf(prefsStore.isShowRatings()) }
             var gridColumns by remember { mutableIntStateOf(prefsStore.getGridColumns()) }
+            var adaptiveColorEnabled by remember { mutableStateOf(prefsStore.isAdaptiveColorEnabled()) }
+            var accentThemeMode by remember { mutableStateOf(prefsStore.getAccentThemeMode()) }
+            var glowIntensity by remember { mutableIntStateOf(prefsStore.getGlowIntensity()) }
             var hasScannedOnce by remember { mutableStateOf(false) }
 
             suspend fun runScan(requestIfMissing: Boolean = true) {
@@ -172,6 +175,9 @@ class UltraLibraryActivity : ComponentActivity() {
                         hideShortClips = hideShortClips,
                         showRatings = showRatings,
                         gridColumns = gridColumns,
+                        adaptiveColorEnabled = adaptiveColorEnabled,
+                        accentThemeMode = accentThemeMode,
+                        glowIntensity = glowIntensity,
                         hasStoragePermission = hasMediaReadPermission(),
                         onBack = { showSettings = false },
                         onToggleHideShortClips = { enabled ->
@@ -186,6 +192,18 @@ class UltraLibraryActivity : ComponentActivity() {
                         onSelectGridColumns = { cols ->
                             gridColumns = cols
                             prefsStore.setGridColumns(cols)
+                        },
+                        onToggleAdaptiveColor = { enabled ->
+                            adaptiveColorEnabled = enabled
+                            prefsStore.setAdaptiveColorEnabled(enabled)
+                        },
+                        onSelectAccentThemeMode = { mode ->
+                            accentThemeMode = mode
+                            prefsStore.setAccentThemeMode(mode)
+                        },
+                        onSelectGlowIntensity = { level ->
+                            glowIntensity = level
+                            prefsStore.setGlowIntensity(level)
                         },
                         onRescanLibrary = {
                             scope.launch { runScan(requestIfMissing = true) }
@@ -243,6 +261,9 @@ class UltraLibraryActivity : ComponentActivity() {
                         selectedTab = selectedTab,
                         showRatings = showRatings,
                         gridColumns = gridColumns,
+                        adaptiveColorEnabled = adaptiveColorEnabled,
+                        accentThemeMode = accentThemeMode,
+                        glowIntensity = glowIntensity,
                         onSelectTab = { tab -> selectedTab = tab },
                         onOpenMovie = { movie -> detailTarget = UltraDetailTarget.Movie(movie) },
                         onPlayMedia = { item ->
