@@ -69,7 +69,7 @@ fun UltraSettingsScreen(
     onClearMetadataCache: () -> Unit,
     onClearManualOverrides: () -> Unit,
     onOpenStoragePermissions: () -> Unit,
-    onOpenMpvexApp: () -> Unit
+    onOpenPlayerSettings: () -> Unit
 ) {
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var statusNotice by remember { mutableStateOf<String?>(null) }
@@ -279,9 +279,9 @@ fun UltraSettingsScreen(
             item {
                 SettingsActionCard(
                     icon = Icons.Filled.Tune,
-                    title = "mpvEx Player & File Browser",
-                    subtitle = "Open mpvEx for subtitle, decoder & gesture settings",
-                    onClick = onOpenMpvexApp
+                    title = "Player Settings",
+                    subtitle = "Subtitles, decoder, audio, gestures & controls",
+                    onClick = onOpenPlayerSettings
                 )
             }
         }
