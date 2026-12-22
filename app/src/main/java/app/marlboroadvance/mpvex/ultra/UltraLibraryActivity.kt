@@ -239,7 +239,7 @@ class UltraLibraryActivity : ComponentActivity() {
                     }
                 }
 
-                // STEP 2: Background heavy scan (deep folders + new TMDB metadata) without blocking UI
+                // STEP 2: Background heavy scan (deep folders + progressive parallel TMDB metadata)
                 if (!forceFullDeepScan) return
 
                 scope.launch(Dispatchers.IO) {
@@ -251,12 +251,20 @@ class UltraLibraryActivity : ComponentActivity() {
                             hideNonMediaClips = hideShortClips,
                             requireMetadata = false,
                             mpvPlaybackStates = mpvStates,
-                            deepScan = true
+                            deepScan = true,
+                            onPartialUpdate = { partial ->
+                                launch {
+                                    UltraImagePrefetcher.prefetchLibrary(applicationContext, partial)
+                                }
+                                withContext(Dispatchers.Main) {
+                                    hasScannedOnce = true
+                                    libraryState = partial.copy(isLoading = false)
+                                }
+                            }
                         )
                     }
 
                     result.onSuccess { scanned ->
-                        // Start prefetching poster images right away before UI even settles
                         launch {
                             UltraImagePrefetcher.prefetchLibrary(applicationContext, scanned)
                         }
