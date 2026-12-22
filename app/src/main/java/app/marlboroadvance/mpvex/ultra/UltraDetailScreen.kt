@@ -72,6 +72,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
@@ -90,7 +91,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.sin
@@ -210,6 +210,13 @@ fun UltraDetailScreen(
         }
     }
 
+    // Prefetch current season's episode stills to disk so horizontal scrolling is smooth
+    LaunchedEffect(seasonEpisodes) {
+        if (seasonEpisodes.isNotEmpty()) {
+            UltraImagePrefetcher.prefetchSeasonStills(context, seasonEpisodes)
+        }
+    }
+
     val visibleEpisodes = remember(allEpisodes, selectedSeasonNumber) {
         val matchingSeason = allEpisodes.filter { it.seasonNumber == selectedSeasonNumber }
         if (matchingSeason.isNotEmpty()) matchingSeason else allEpisodes
@@ -226,21 +233,30 @@ fun UltraDetailScreen(
         seasonEpisodes.firstOrNull { it.seasonNumber == sNum && it.episodeNumber == epNum }
     }
 
-    // Separate HD widescreen hero backdrop vs vertical 2:3 poster card
-    val heroBackdropUrl = upgradeToHdBackdrop(
-        activeEpisodeMeta?.stillPath
-            ?: tmdbMeta?.backdropPath
-            ?: tmdbMeta?.posterPath
-    )
-
+    // Exact same w500 key as Home screen so poster card & blurred hero render immediately from RAM cache
     val cardPosterUrl = resolveArtworkUrl(
         tmdbMeta?.posterPath ?: tmdbMeta?.backdropPath,
-        tmdbSize = "w780"
+        tmdbSize = "w500"
     )
+
+    // Ordered fallback chain so a missing/404 episode still or slow w1280 load never leaves a blank hero
+    val heroCandidates = remember(activeEpisodeMeta?.stillPath, tmdbMeta?.backdropPath, cardPosterUrl) {
+        buildList {
+            resolveArtworkUrl(activeEpisodeMeta?.stillPath, tmdbSize = "w780")?.let { add(it) }
+            upgradeToHdBackdrop(tmdbMeta?.backdropPath)?.let { add(it) }
+            resolveArtworkUrl(tmdbMeta?.backdropPath, tmdbSize = "w780")?.let { add(it) }
+            cardPosterUrl?.let { add(it) }
+        }.distinct()
+    }
+    var heroCandidateIndex by remember(heroCandidates) { mutableIntStateOf(0) }
+    val activeHeroUrl = heroCandidates.getOrNull(
+        heroCandidateIndex.coerceIn(0, (heroCandidates.size - 1).coerceAtLeast(0))
+    )
+    var heroImageLoaded by remember(activeHeroUrl) { mutableStateOf(false) }
 
     // Adaptive color extraction synced to active backdrop/still (reuses Home cache)
     val extractFromBanner = adaptiveColorEnabled && accentThemeMode == "adaptive"
-    val colorSourceUrl = heroBackdropUrl ?: cardPosterUrl
+    val colorSourceUrl = activeHeroUrl ?: cardPosterUrl
     var extractedAccentColor by remember(target) {
         mutableStateOf(
             colorSourceUrl?.let { HeroColorExtractor.getCached(it) } ?: initialAccentColor
@@ -441,21 +457,45 @@ fun UltraDetailScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = navBarBottom + 48.dp)
         ) {
-            // 1. Widescreen HD Backdrop Hero with seamless adaptive bottom dissolve
+            // 1. Widescreen HD Backdrop Hero with seamless adaptive bottom dissolve & fallback chain
             item {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(355.dp)
+                        .clipToBounds()
                 ) {
-                    if (!heroBackdropUrl.isNullOrBlank()) {
+                    // Instant soft preview using already-cached w500 Home poster while backdrop/still loads
+                    if (!heroImageLoaded && !cardPosterUrl.isNullOrBlank() && activeHeroUrl != cardPosterUrl) {
                         AsyncImage(
-                            model = ImageRequest.Builder(context)
-                                .data(heroBackdropUrl)
-                                .crossfade(true)
-                                .build(),
+                            model = buildCachedImageRequest(context, cardPosterUrl, crossfade = false),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .scale(1.10f)
+                                .alpha(0.68f)
+                                .then(
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                        Modifier.blur(20.dp)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                        )
+                    }
+
+                    if (!activeHeroUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = buildCachedImageRequest(context, activeHeroUrl, crossfade = true),
                             contentDescription = baseTitle,
                             contentScale = ContentScale.Crop,
+                            onSuccess = { heroImageLoaded = true },
+                            onError = {
+                                if (heroCandidateIndex < heroCandidates.lastIndex) {
+                                    heroCandidateIndex++
+                                }
+                            },
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
@@ -563,7 +603,7 @@ fun UltraDetailScreen(
                     ) {
                         if (!cardPosterUrl.isNullOrBlank()) {
                             AsyncImage(
-                                model = cardPosterUrl,
+                                model = buildCachedImageRequest(context, cardPosterUrl, crossfade = false),
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
@@ -592,10 +632,7 @@ fun UltraDetailScreen(
                         ) {
                             if (!cardPosterUrl.isNullOrBlank()) {
                                 AsyncImage(
-                                    model = ImageRequest.Builder(context)
-                                        .data(cardPosterUrl)
-                                        .crossfade(true)
-                                        .build(),
+                                    model = buildCachedImageRequest(context, cardPosterUrl, crossfade = false),
                                     contentDescription = baseTitle,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -848,10 +885,7 @@ fun UltraDetailScreen(
                                         val seasonPoster = season.posterPath ?: cardPosterUrl
                                         if (!seasonPoster.isNullOrBlank()) {
                                             AsyncImage(
-                                                model = ImageRequest.Builder(context)
-                                                    .data(seasonPoster)
-                                                    .crossfade(true)
-                                                    .build(),
+                                                model = buildCachedImageRequest(context, seasonPoster, crossfade = true),
                                                 contentDescription = season.name,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier.fillMaxSize()
@@ -890,7 +924,9 @@ fun UltraDetailScreen(
                                     it.episodeNumber == ep.episodeNumber &&
                                         (ep.seasonNumber == null || it.seasonNumber == ep.seasonNumber)
                                 }
-                                val stillUrl = epMeta?.stillPath ?: heroBackdropUrl ?: cardPosterUrl
+                                val stillUrl = resolveArtworkUrl(epMeta?.stillPath, tmdbSize = "w780")
+                                    ?: activeHeroUrl
+                                    ?: cardPosterUrl
                                 val isCurrent = ep.id == activePlayItem?.id
                                 val epNum = ep.episodeNumber
                                 val epLabel = epNum?.let { "$it. " } ?: ""
@@ -918,10 +954,7 @@ fun UltraDetailScreen(
                                     ) {
                                         if (!stillUrl.isNullOrBlank()) {
                                             AsyncImage(
-                                                model = ImageRequest.Builder(context)
-                                                    .data(stillUrl)
-                                                    .crossfade(true)
-                                                    .build(),
+                                                model = buildCachedImageRequest(context, stillUrl, crossfade = true),
                                                 contentDescription = epTitle,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier.fillMaxSize()
@@ -988,10 +1021,7 @@ fun UltraDetailScreen(
                                 ) {
                                     if (!member.profilePath.isNullOrBlank()) {
                                         AsyncImage(
-                                            model = ImageRequest.Builder(context)
-                                                .data(member.profilePath)
-                                                .crossfade(true)
-                                                .build(),
+                                            model = buildCachedImageRequest(context, member.profilePath, crossfade = true),
                                             contentDescription = member.name,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize()
@@ -1209,6 +1239,7 @@ private fun SelectTmdbDataSheet(
     onSelectCandidate: (TmdbMeta) -> Unit,
     onClearOverride: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf(initialQuery) }
     var results by remember { mutableStateOf<List<TmdbMeta>>(emptyList()) }
@@ -1306,9 +1337,10 @@ private fun SelectTmdbDataSheet(
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (adaptiveColorEnabled) palette.bgBottom else AmoledBlack)
                             ) {
-                                if (!candidate.posterPath.isNullOrBlank()) {
+                                val candidatePoster = candidate.posterPath
+                                if (!candidatePoster.isNullOrBlank()) {
                                     AsyncImage(
-                                        model = candidate.posterPath,
+                                        model = buildCachedImageRequest(context, candidatePoster, crossfade = false),
                                         contentDescription = candidate.title,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize()
