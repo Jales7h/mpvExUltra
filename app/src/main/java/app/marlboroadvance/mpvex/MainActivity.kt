@@ -36,13 +36,14 @@ import app.marlboroadvance.mpvex.preferences.AppearancePreferences
 import app.marlboroadvance.mpvex.preferences.preference.collectAsState
 import app.marlboroadvance.mpvex.presentation.Screen
 import app.marlboroadvance.mpvex.repository.NetworkRepository
-import app.marlboroadvance.mpvex.utils.update.UpdateDialog
-import app.marlboroadvance.mpvex.utils.update.UpdateViewModel
 import app.marlboroadvance.mpvex.ui.browser.MainScreen
+import app.marlboroadvance.mpvex.ui.preferences.PreferencesScreen
 import app.marlboroadvance.mpvex.ui.theme.DarkMode
 import app.marlboroadvance.mpvex.ui.theme.MpvexTheme
 import app.marlboroadvance.mpvex.ui.utils.LocalBackStack
 import app.marlboroadvance.mpvex.utils.permission.PermissionUtils
+import app.marlboroadvance.mpvex.utils.update.UpdateDialog
+import app.marlboroadvance.mpvex.utils.update.UpdateViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -56,7 +57,7 @@ import org.koin.android.ext.android.inject
 class MainActivity : ComponentActivity() {
   private val appearancePreferences by inject<AppearancePreferences>()
   private val networkRepository by inject<NetworkRepository>()
-  
+
   // Create a coroutine scope tied to the activity lifecycle
   private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -69,11 +70,13 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    
+
     PermissionUtils.setMediaAccessLauncher(mediaAccessLauncher)
 
     // Register proxy lifecycle observer for network streaming
     lifecycle.addObserver(app.marlboroadvance.mpvex.ui.browser.networkstreaming.proxy.ProxyLifecycleObserver())
+
+    val openPreferencesDirectly = intent.getBooleanExtra("open_preferences", false)
 
     setContent {
       // Set up theme and edge-to-edge display
@@ -94,7 +97,7 @@ class MainActivity : ComponentActivity() {
 
       MpvexTheme {
         Surface {
-          Navigator()
+          Navigator(openPreferencesDirectly = openPreferencesDirectly)
         }
       }
     }
@@ -114,7 +117,7 @@ class MainActivity : ComponentActivity() {
   private suspend fun autoConnectToNetworks() {
     // Delay auto-connect to let UI settle first
     kotlinx.coroutines.delay(500)
-    
+
     // Use coroutineScope for properly structured concurrency
     withContext(Dispatchers.IO) {
       try {
@@ -147,8 +150,9 @@ class MainActivity : ComponentActivity() {
    * Navigator that handles screen transitions and provides shared states
    */
   @Composable
-  fun Navigator() {
-    val backstack = rememberNavBackStack(MainScreen)
+  fun Navigator(openPreferencesDirectly: Boolean = false) {
+    val startScreen: Screen = if (openPreferencesDirectly) PreferencesScreen else MainScreen
+    val backstack = rememberNavBackStack(startScreen)
 
     @Suppress("UNCHECKED_CAST")
     val typedBackstack = backstack as NavBackStack<Screen>
@@ -170,46 +174,58 @@ class MainActivity : ComponentActivity() {
     CompositionLocalProvider(
       LocalBackStack provides typedBackstack
     ) {
-      NavDisplay(
-        backStack = typedBackstack,
-        onBack = { typedBackstack.removeLastOrNull() },
-        entryProvider = { route -> NavEntry(route) { route.Content() } },
-        popTransitionSpec = {
-          (
-            fadeIn(animationSpec = tween(220)) +
-              slideIn(animationSpec = tween(220)) { IntOffset(-it.width / 2, 0) }
-          ) togetherWith (
-              fadeOut(animationSpec = tween(220)) +
-                slideOut(animationSpec = tween(220)) { IntOffset(it.width / 2, 0) }
-          )
-        },
-        transitionSpec = {
-          (
-            fadeIn(animationSpec = tween(220)) +
-              slideIn(animationSpec = tween(220)) { IntOffset(it.width / 2, 0) }
-          ) togetherWith (
-              fadeOut(animationSpec = tween(220)) +
-                slideOut(animationSpec = tween(220)) { IntOffset(-it.width / 2, 0) }
-          )
-        },
-        predictivePopTransitionSpec = {
-          (
-            fadeIn(animationSpec = tween(220)) +
-              scaleIn(
-                animationSpec = tween(220, delayMillis = 30),
-                initialScale = .9f,
-                TransformOrigin(-1f, .5f),
-              )
-          ) togetherWith (
-              fadeOut(animationSpec = tween(220)) +
-                scaleOut(
+      if (typedBackstack.isEmpty()) {
+        LaunchedEffect(Unit) {
+          finish()
+        }
+      } else {
+        NavDisplay(
+          backStack = typedBackstack,
+          onBack = {
+            if (typedBackstack.size <= 1) {
+              finish()
+            } else {
+              typedBackstack.removeLastOrNull()
+            }
+          },
+          entryProvider = { route -> NavEntry(route) { route.Content() } },
+          popTransitionSpec = {
+            (
+              fadeIn(animationSpec = tween(220)) +
+                slideIn(animationSpec = tween(220)) { IntOffset(-it.width / 2, 0) }
+            ) togetherWith (
+                fadeOut(animationSpec = tween(220)) +
+                  slideOut(animationSpec = tween(220)) { IntOffset(it.width / 2, 0) }
+            )
+          },
+          transitionSpec = {
+            (
+              fadeIn(animationSpec = tween(220)) +
+                slideIn(animationSpec = tween(220)) { IntOffset(it.width / 2, 0) }
+            ) togetherWith (
+                fadeOut(animationSpec = tween(220)) +
+                  slideOut(animationSpec = tween(220)) { IntOffset(-it.width / 2, 0) }
+            )
+          },
+          predictivePopTransitionSpec = {
+            (
+              fadeIn(animationSpec = tween(220)) +
+                scaleIn(
                   animationSpec = tween(220, delayMillis = 30),
-                  targetScale = .9f,
+                  initialScale = .9f,
                   TransformOrigin(-1f, .5f),
                 )
-          )
-        },
-      )
+            ) togetherWith (
+                fadeOut(animationSpec = tween(220)) +
+                  scaleOut(
+                    animationSpec = tween(220, delayMillis = 30),
+                    targetScale = .9f,
+                    TransformOrigin(-1f, .5f),
+                  )
+            )
+          },
+        )
+      }
 
       // Display Update Dialog when appropriate (only if update feature is enabled)
       if (BuildConfig.ENABLE_UPDATE_FEATURE && updateViewModel != null) {
