@@ -1105,4 +1105,405 @@ fun UltraDetailScreen(
                         .size(44.dp)
                         .clip(CircleShape)
                         .background(
-                            if
+                            if (adaptiveColorEnabled) activePalette.bgTop.copy(alpha = 0.56f)
+                            else AmoledBlack.copy(alpha = 0.55f)
+                        )
+                        .border(
+                            1.dp,
+                            if (adaptiveColorEnabled) animatedAccent.copy(alpha = 0.55f) else GlassBorder,
+                            CircleShape
+                        )
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.MoreVert,
+                        contentDescription = "More options",
+                        tint = TextPrimary
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = if (adaptiveColorEnabled) activePalette.cardSurface else GlassElevated
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Select data", color = accentTextColor, fontWeight = FontWeight.SemiBold) },
+                        onClick = {
+                            menuExpanded = false
+                            showSelectDataSheet = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Rename", color = TextPrimary) },
+                        onClick = {
+                            menuExpanded = false
+                            if (activePlayItem != null) showRenameDialog = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Share", color = TextPrimary) },
+                        onClick = {
+                            menuExpanded = false
+                            activePlayItem?.let(onShareMedia)
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Delete", color = Color(0xFFFF5A5F)) },
+                        onClick = {
+                            menuExpanded = false
+                            if (activePlayItem != null) showDeleteDialog = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("More information", color = TextPrimary) },
+                        onClick = {
+                            menuExpanded = false
+                            showMoreInfoDialog = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Reset progress", color = TextPrimary) },
+                        onClick = {
+                            menuExpanded = false
+                            activePlayItem?.let { onResetProgress(it.uriString) }
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Open in file explorer", color = TextPrimary) },
+                        onClick = {
+                            menuExpanded = false
+                            activePlayItem?.let(onOpenInFileExplorer)
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    if (showRenameDialog && activePlayItem != null) {
+        val stem = remember(activePlayItem.fileName) {
+            activePlayItem.fileName.substringBeforeLast('.', activePlayItem.fileName)
+        }
+        var newName by remember(activePlayItem.id) { mutableStateOf(stem) }
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            containerColor = if (adaptiveColorEnabled) activePalette.cardSurface else GlassElevated,
+            title = { Text("Rename file", color = TextPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        focusedBorderColor = animatedAccent,
+                        unfocusedBorderColor = activeBorder
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showRenameDialog = false
+                        onRenameMedia(activePlayItem, newName)
+                    }
+                ) {
+                    Text("Rename", color = accentTextColor, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) {
+                    Text("Cancel", color = TextMuted)
+                }
+            }
+        )
+    }
+
+    if (showDeleteDialog && activePlayItem != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDialog = false },
+            containerColor = if (adaptiveColorEnabled) activePalette.cardSurface else GlassElevated,
+            title = { Text("Delete video?", color = TextPrimary) },
+            text = {
+                Text(
+                    text = "This will permanently delete \"${activePlayItem.fileName}\" from your device.",
+                    color = TextMuted
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteDialog = false
+                        onDeleteMedia(activePlayItem)
+                    }
+                ) {
+                    Text("Delete", color = Color(0xFFFF5A5F), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteDialog = false }) {
+                    Text("Cancel", color = TextMuted)
+                }
+            }
+        )
+    }
+
+    if (showMoreInfoDialog) {
+        AlertDialog(
+            onDismissRequest = { showMoreInfoDialog = false },
+            containerColor = if (adaptiveColorEnabled) activePalette.cardSurface else GlassElevated,
+            title = { Text("More information", color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Title: $baseTitle", color = TextPrimary)
+                    activePlayItem?.let { item ->
+                        Text("File: ${item.fileName}", color = TextMuted)
+                        Text("Size: ${formatBytes(item.sizeBytes)}", color = TextMuted)
+                        Text("URI: ${item.uriString}", color = TextMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    tmdbMeta?.let { meta ->
+                        Text("TMDB ID: ${meta.id}${if (meta.isManualOverride) " (Manual)" else ""}", color = accentTextColor)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMoreInfoDialog = false }) {
+                    Text("Close", color = accentTextColor)
+                }
+            }
+        )
+    }
+
+    if (showSelectDataSheet) {
+        SelectTmdbDataSheet(
+            initialQuery = baseTitle,
+            kind = kind,
+            hasManualOverride = tmdbMeta?.isManualOverride == true,
+            adaptiveColorEnabled = adaptiveColorEnabled,
+            accentColor = animatedAccent,
+            accentTextColor = accentTextColor,
+            onAccentColor = onAccentColor,
+            palette = activePalette,
+            onDismiss = { showSelectDataSheet = false },
+            onSelectCandidate = { candidate ->
+                val applied = candidate.copy(isManualOverride = true)
+                overrideMeta = applied
+                onApplyManualOverride(overrideKey, applied)
+                showSelectDataSheet = false
+                scope.launch {
+                    isLoadingDetails = true
+                    details = TmdbClient.fetchDetails(tmdbId = candidate.id, kind = kind)
+                    isLoadingDetails = false
+                }
+            },
+            onClearOverride = {
+                overrideMeta = null
+                onClearManualOverride(overrideKey)
+                showSelectDataSheet = false
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SelectTmdbDataSheet(
+    initialQuery: String,
+    kind: MediaKind,
+    hasManualOverride: Boolean,
+    adaptiveColorEnabled: Boolean,
+    accentColor: Color,
+    accentTextColor: Color,
+    onAccentColor: Color,
+    palette: UltraThemePalette,
+    onDismiss: () -> Unit,
+    onSelectCandidate: (TmdbMeta) -> Unit,
+    onClearOverride: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf(initialQuery) }
+    var results by remember { mutableStateOf<List<TmdbMeta>>(emptyList()) }
+    var isSearching by remember { mutableStateOf(false) }
+
+    LaunchedEffect(initialQuery) {
+        if (initialQuery.isNotBlank()) {
+            isSearching = true
+            results = TmdbClient.searchCandidates(query = initialQuery, kind = kind, limit = 12)
+            isSearching = false
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = if (adaptiveColorEnabled) palette.bgBottom else Color(0xFF0E0E12)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Select data", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                if (hasManualOverride) {
+                    TextButton(onClick = onClearOverride) {
+                        Text("Reset match", color = accentTextColor)
+                    }
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                    label = { Text("Search TMDB") },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = TextPrimary,
+                        unfocusedTextColor = TextPrimary,
+                        focusedBorderColor = accentColor,
+                        unfocusedBorderColor = if (adaptiveColorEnabled) palette.borderTint else GlassBorder,
+                        focusedLabelColor = accentTextColor,
+                        unfocusedLabelColor = TextMuted
+                    )
+                )
+                Button(
+                    onClick = {
+                        scope.launch {
+                            isSearching = true
+                            results = TmdbClient.searchCandidates(query = query, kind = kind, limit = 12)
+                            isSearching = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = onAccentColor)
+                ) {
+                    Text("Find", fontWeight = FontWeight.Bold)
+                }
+            }
+
+            if (isSearching) {
+                Box(modifier = Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = accentColor, strokeWidth = 2.dp)
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.height(340.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(results, key = { it.id }) { candidate ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (adaptiveColorEnabled) palette.cardSurface else GlassElevated)
+                                .clickable { onSelectCandidate(candidate) }
+                                .padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(52.dp)
+                                    .aspectRatio(2f / 3f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (adaptiveColorEnabled) palette.bgBottom else AmoledBlack)
+                            ) {
+                                val candidatePoster = candidate.posterPath
+                                if (!candidatePoster.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = buildCachedImageRequest(context, candidatePoster, crossfade = false),
+                                        contentDescription = candidate.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                val yearSuffix = candidate.year?.let { " ($it)" }.orEmpty()
+                                Text(
+                                    text = "${candidate.title}$yearSuffix",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = candidate.overview.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextMuted,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(color = if (adaptiveColorEnabled) palette.borderTint else GlassBorder)
+        }
+    }
+}
+
+private fun upgradeToHdBackdrop(pathOrUrl: String?): String? {
+    val resolved = resolveArtworkUrl(pathOrUrl, tmdbSize = "w1280") ?: return null
+    return resolved.replace("/t/p/w780/", "/t/p/w1280/")
+}
+
+@Composable
+private fun SectionTitle(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.titleLarge,
+        color = TextPrimary,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 10.dp)
+    )
+}
+
+@Composable
+private fun MetaPill(
+    text: String,
+    containerColor: Color = GlassSurface,
+    borderColor: Color = GlassBorder
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = containerColor,
+        modifier = Modifier.border(1.dp, borderColor, RoundedCornerShape(999.dp))
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = TextPrimary,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+        )
+    }
+}
+
+private fun formatDurationShort(ms: Long): String {
+    val totalMinutes = (ms / 60_000L).coerceAtLeast(1L)
+    val hours = totalMinutes / 60L
+    val mins = totalMinutes % 60L
+    return if (hours > 0L) "${hours}h ${mins}m" else "${mins}m"
+}
+
+private fun formatBytes(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    val mb = bytes / (1024.0 * 1024.0)
+    return if (mb >= 1024.0) {
+        String.format(Locale.US, "%.2f GB", mb / 1024.0)
+    } else {
+        String.format(Locale.US, "%.1f MB", mb)
+    }
+}
