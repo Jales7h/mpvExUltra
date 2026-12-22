@@ -29,8 +29,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.marlboroadvance.mpvex.MainActivity
+import app.marlboroadvance.mpvex.database.dao.PlaybackStateDao
 import app.marlboroadvance.mpvex.ui.player.PlayerActivity
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.koin.android.ext.android.getKoin
 
 class UltraLibraryActivity : ComponentActivity() {
 
@@ -98,13 +102,20 @@ class UltraLibraryActivity : ComponentActivity() {
                     libraryState = libraryState.copy(isLoading = true, errorMessage = null)
                 }
 
+                val mpvStates = withContext(Dispatchers.IO) {
+                    runCatching {
+                        getKoin().get<PlaybackStateDao>().getAllPlaybackStates()
+                    }.getOrDefault(emptyList())
+                }
+
                 val result = runCatching {
                     UltraLibraryScanner.scanLibrary(
                         context = applicationContext,
                         enrichWithTmdb = true,
                         maxTmdbLookups = 50,
                         hideNonMediaClips = hideShortClips,
-                        requireMetadata = false
+                        requireMetadata = false,
+                        mpvPlaybackStates = mpvStates
                     )
                 }
 
@@ -188,7 +199,7 @@ class UltraLibraryActivity : ComponentActivity() {
                             scope.launch { runScan(requestIfMissing = false) }
                         },
                         onOpenStoragePermissions = { openAppPermissionSettings() },
-                        onOpenMpvexApp = { openMpvexApp() }
+                        onOpenPlayerSettings = { openPlayerSettings() }
                     )
                 }
 
@@ -196,7 +207,14 @@ class UltraLibraryActivity : ComponentActivity() {
                     UltraDetailScreen(
                         target = currentDetail,
                         onBack = { detailTarget = null },
-                        onPlayMedia = { item -> launchMediaItem(item) },
+                        onPlayMedia = { item ->
+                            val seriesEpisodes = if (currentDetail is UltraDetailTarget.Series) {
+                                currentDetail.group.episodes
+                            } else {
+                                null
+                            }
+                            launchMediaItem(item, seriesEpisodes)
+                        },
                         onToggleWatched = { uri, watched ->
                             prefsStore.markCompleted(uri, watched)
                             scope.launch { runScan(requestIfMissing = false) }
@@ -227,7 +245,12 @@ class UltraLibraryActivity : ComponentActivity() {
                         gridColumns = gridColumns,
                         onSelectTab = { tab -> selectedTab = tab },
                         onOpenMovie = { movie -> detailTarget = UltraDetailTarget.Movie(movie) },
-                        onPlayMedia = { item -> launchMediaItem(item) },
+                        onPlayMedia = { item ->
+                            val matchingSeries = item.seriesKey?.let { key ->
+                                libraryState.series.firstOrNull { it.key == key }
+                            }
+                            launchMediaItem(item, matchingSeries?.episodes)
+                        },
                         onOpenSeries = { group -> detailTarget = UltraDetailTarget.Series(group) },
                         onToggleWatched = { uri, watched ->
                             prefsStore.markCompleted(uri, watched)
@@ -287,12 +310,18 @@ class UltraLibraryActivity : ComponentActivity() {
         runCatching { startActivity(intent) }
     }
 
-    private fun launchMediaItem(item: MediaItem) {
+    private fun launchMediaItem(item: MediaItem, seriesEpisodes: List<MediaItem>? = null) {
         val intent = Intent(this, PlayerActivity::class.java).apply {
             action = Intent.ACTION_VIEW
             setDataAndType(Uri.parse(item.uriString), "video/*")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             putExtra("title", item.tmdb?.title ?: item.displayTitle)
+            if (!seriesEpisodes.isNullOrEmpty() && seriesEpisodes.size > 1) {
+                val uris = ArrayList<Uri>(seriesEpisodes.map { Uri.parse(it.uriString) })
+                val idx = seriesEpisodes.indexOfFirst { it.uriString == item.uriString }.coerceAtLeast(0)
+                putParcelableArrayListExtra("playlist", uris)
+                putExtra("playlist_index", idx)
+            }
         }
         runCatching { startActivity(intent) }
     }
@@ -305,9 +334,12 @@ class UltraLibraryActivity : ComponentActivity() {
         runCatching { startActivity(Intent.createChooser(intent, "Open with")) }
     }
 
-    private fun openMpvexApp() {
+    private fun openPlayerSettings() {
         runCatching {
-            startActivity(Intent(this, MainActivity::class.java))
+            val intent = Intent(this, MainActivity::class.java).apply {
+                putExtra("open_preferences", true)
+            }
+            startActivity(intent)
         }
     }
 }
