@@ -1,51 +1,102 @@
 <div align="center">
-  <h1>mpvExUltra</h1>
-  <p>A fast, adaptive video player fork of <b>mpvExtended</b> (built on <b>libmpv</b>) with a glowing dynamic UI and instant image loading.</p>
 
-  <p>
-    <a href="https://github.com/jodex0edit-ctrl/mpvExUltra/releases/latest">
-      <img src="https://img.shields.io/github/v/release/jodex0edit-ctrl/mpvExUltra?style=flat-square&label=Release" alt="Latest Release">
-    </a>
-    <a href="https://github.com/jodex0edit-ctrl/mpvExUltra/releases">
-      <img src="https://img.shields.io/github/downloads/jodex0edit-ctrl/mpvExUltra/total?style=flat-square&label=Downloads" alt="Downloads">
-    </a>
-    <a href="https://github.com/jodex0edit-ctrl/mpvExUltra/blob/master/LICENSE">
-      <img src="https://img.shields.io/github/license/jodex0edit-ctrl/mpvExUltra?style=flat-square&label=License" alt="License">
-    </a>
-  </p>
+<img src="screenshots/app_icon.jpg" alt="mpvExUltra Logo" width="120" style="border-radius: 24px;" />
+
+# mpvExUltra
+
+**A modern, streaming-style local media player for Android — powered by mpv.**
+
+[![Platform](https://img.shields.io/badge/Platform-Android-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/jodex0edit-ctrl/mpvExUltra/releases)
+[![Built With](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://developer.android.com/jetpack/compose)
+[![Engine](https://img.shields.io/badge/Engine-mpvEx%20%2F%20libmpv-000000?style=for-the-badge)](https://github.com/jodex0edit-ctrl/mpvExUltra)
+[![Release](https://img.shields.io/github/v/release/jodex0edit-ctrl/mpvExUltra?style=for-the-badge&color=8A2BE2)](https://github.com/jodex0edit-ctrl/mpvExUltra/releases)
+
+> **Important:** **mpvExUltra is strictly a local, offline media player.** It does **not** stream, host, or provide any movies, TV shows, or copyrighted content. It only organizes and plays the video files already stored on your device.
+
 </div>
 
 ---
 
-## ✨ What Makes mpvExUltra Different
+## ✨ Screenshots
 
-- **Adaptive Glowing UI** — Dynamic color extraction (`HeroColorExtractor`) with a custom theme palette that adapts to your media.
-- **Ultra-Fast Image Loading** — Multi-stage prefetching (Wave 1: RAM/Disk for posters, Wave 2: Disk for backdrops) with an ordered fallback chain so hero banners never stay blank.
-- **Clean Experience** — Upstream auto-update checks and donation links removed.
-- **Minimalist Adaptive Icon** — Clean dark charcoal adaptive icon with monochrome support for Android 13+.
-- **Data Continuity** — Retains `app.marlboroadvance.mpvex.ultra` package ID for smooth updates over existing installs.
+### 🎬 Movie Details & Adaptive Glowing UI
+<p align="center">
+  <img src="screenshots/detail_movie.jpg" alt="Movie Details - Blade Runner 2049" width="270" />
+  &nbsp;&nbsp;&nbsp;
+  <img src="screenshots/home_hero.jpg" alt="Home Hero Banner - Jujutsu Kaisen" width="270" />
+  &nbsp;&nbsp;&nbsp;
+  <img src="screenshots/series_seasons.jpg" alt="Series Seasons & Episodes - Loki" width="270" />
+</p>
 
-## 🎬 Core Features
+### 📚 Movies & Shows Library
+<p align="center">
+  <img src="screenshots/movies_grid.jpg" alt="Movies Grid" width="270" />
+  &nbsp;&nbsp;&nbsp;
+  <img src="screenshots/shows_grid.jpg" alt="Shows Grid" width="270" />
+</p>
 
-- High-quality video & audio playback powered by `libmpv`
-- Material 3 expressive design with AMOLED Dark mode
-- Hardware decoding, `gpu-next`, Vulkan, and Anime4K upscaling support
-- Picture-in-Picture (PiP) & Background playback
-- Gestures (brightness, volume, horizontal swipe to seek, pinch to zoom, hold for multi-speed)
-- External subtitle & audio track support with full ASS/SSA styling
-- SMB / FTP / WebDAV network streaming and M3U playlist management
-- Custom Lua scripts & player button layout customization
+### ▶️ Built-in mpv Video Player
+<p align="center">
+  <img src="screenshots/player_landscape.jpg" alt="Landscape Video Player" width="90%" />
+</p>
+
+---
+
+## 🚀 Features
+
+### 🎨 Streaming-Style Local UI
+- **AMOLED-Friendly Design:** Clean, minimal, dark-first layout built with Jetpack Compose.
+- **Poster-Driven Adaptive Colors:** Dynamic ambient glow on home and detail screens that adapts to your movie and series posters.
+- **Dynamic Hero Banner:** Featured local media right at the top with quick **Play** and **Info** actions.
+- **Dedicated Movies & Shows Views:** Automatically separates movies and multi-season series with clean poster grids, ratings, and release years.
+- **Season & Episode Navigation:** Organized season selectors and cached episode thumbnails for series.
+
+### 🧠 Smart Metadata & Offline Caching
+- **TMDB Metadata Fetching:** Fetches posters, backdrops, ratings, runtime, genres, and episode details for your *local* files (optional internet needed only once for metadata).
+- **Manual Match / Data Selection:** Easily fix mismatched titles using the three-dot menu.
+- **Fast Local Caching:** Posters and episode thumbnails are cached locally for instant, stutter-free loading.
+
+### 🎞️ Powerful Playback (Powered by mpvEx / libmpv)
+- **Hardware Acceleration (`HW+`)** for smooth playback across high-bitrate formats (`.mkv`, `.mp4`, etc.).
+- **Full Playback Controls:** Audio track switching, subtitle selection, playback speed, aspect ratio, zoom, screen lock, loop/shuffle, and PiP support.
+- **Resume Playback & Auto-Next:** Pick up right where you left off with thin progress indicators and seamless episode transitions.
+- **Watched Status Toggle:** Quickly mark movies or episodes as watched/unwatched.
+
+### 📂 Local Library Management
+- **Automatic Local Scanning:** Organizes videos from your device storage. *(Upcoming: deep recursive scanning, auto-scan on app open, manual folder picker in Settings, and quick Rename / Share / Delete actions.)*
+
+---
 
 ## 📥 Installation
 
-1. Go to the **[Releases](https://github.com/jodex0edit-ctrl/mpvExUltra/releases/latest)** page.
-2. Download the signed APK for your device:
-   - **`mpvExUltra-arm64-v8a-v1.3.2.apk`** — Recommended for most modern Android phones.
-   - **`mpvExUltra-universal-v1.3.2.apk`** — Works on all architectures if you're unsure.
-3. Install the APK on your device.
+1. Go to the [Releases](https://github.com/jodex0edit-ctrl/mpvExUltra/releases) page.
+2. Download the latest signed `.apk` file.
+3. Install it on your Android device (enable *Install from unknown sources* if prompted).
+4. Grant storage permission so mpvExUltra can detect and play your local videos.
 
-> All release APKs are signed and include SHA-256 checksums on the release page.
+---
 
-## Credits
+## 🛠️ Tech Stack
 
-Based on [mpvExtended](https://github.com/marlboro-advance/mpvEx) and [mpv-android](https://github.com/mpv-android/mpv-android).
+- **Language:** Kotlin
+- **UI Framework:** Jetpack Compose (Material 3)
+- **Playback Engine:** `libmpv` (based on [mpvEx](https://github.com/jodex0edit-ctrl/mpvExUltra))
+- **Metadata API:** TMDB (The Movie Database)
+- **CI/CD:** GitHub Actions (automated builds & signed APK releases)
+
+---
+
+## ⚠️ Disclaimer
+
+This application is an **open-source local video player**. It does not include, host, or link to any media content. Users are solely responsible for the local files stored on their devices. Metadata and artwork are retrieved from TMDB for personal library organization only.
+
+---
+
+## 🙏 Credits
+
+- Built on top of **mpvEx** and **libmpv**.
+- Metadata powered by **The Movie Database (TMDB)**.
+
+<div align="center">
+  Made with ❤️ by <a href="https://github.com/jodex0edit-ctrl">jodex0edit-ctrl</a>
+</div>
