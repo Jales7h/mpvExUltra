@@ -13,6 +13,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -568,13 +569,6 @@ fun UltraLibraryScreen(
     var showGojoIntro by remember {
         mutableStateOf(!introPrefs.getBoolean("gojo_intro_shown", false))
     }
-    LaunchedEffect(showGojoIntro, state.isLoading, state.movies.isNotEmpty(), state.series.isNotEmpty(), state.folders.isNotEmpty()) {
-        if (showGojoIntro && !state.isLoading && (state.movies.isNotEmpty() || state.series.isNotEmpty() || state.folders.isNotEmpty())) {
-            delay(10_000L)
-            introPrefs.edit().putBoolean("gojo_intro_shown", true).apply()
-            showGojoIntro = false
-        }
-    }
 
     val safeTabCount = 5
     val tabPagerState = rememberPagerState(
@@ -804,7 +798,15 @@ fun UltraLibraryScreen(
             state.isLoading || (showGojoIntro && state.errorMessage == null) -> {
                 GojoLoadingOverlay(
                     modifier = Modifier.fillMaxSize(),
-                    accentColor = animatedAccent
+                    accentColor = animatedAccent,
+                    durationMillis = 10_000,
+                    isLoading = state.isLoading,
+                    onFinished = {
+                        if (showGojoIntro) {
+                            introPrefs.edit().putBoolean("gojo_intro_shown", true).apply()
+                            showGojoIntro = false
+                        }
+                    }
                 )
             }
 
@@ -1688,15 +1690,15 @@ private fun DynamicHeroBanner(
                                 onClick = { onInfo(entry) },
                                 shape = CircleShape,
                                 color = if (glowEnabled) palette.glassBar else UltraGlass,
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .border(
-                                        1.dp,
-                                        if (glowEnabled) accentColor.copy(alpha = borderAlpha) else UltraBorder,
-                                        CircleShape
-                                    )
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (glowEnabled) accentColor.copy(alpha = borderAlpha) else UltraBorder
+                                )
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
+                                Box(
+                                    modifier = Modifier.size(44.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
                                     Icon(
                                         imageVector = Icons.Outlined.Info,
                                         contentDescription = "Details",
@@ -1754,24 +1756,26 @@ private fun DynamicHeroBanner(
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(
+            Surface(
                 onClick = onRescan,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(if (glowEnabled) palette.bgTop.copy(alpha = 0.54f) else UltraBlack.copy(alpha = 0.55f))
-                    .border(
-                        1.dp,
-                        if (glowEnabled) accentColor.copy(alpha = borderAlpha) else UltraBorder,
-                        CircleShape
-                    )
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Refresh,
-                    contentDescription = "Rescan library",
-                    tint = UltraTextPrimary,
-                    modifier = Modifier.size(20.dp)
+                shape = CircleShape,
+                color = if (glowEnabled) palette.bgTop.copy(alpha = 0.54f) else UltraBlack.copy(alpha = 0.55f),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (glowEnabled) accentColor.copy(alpha = borderAlpha) else UltraBorder
                 )
+            ) {
+                Box(
+                    modifier = Modifier.size(40.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = "Rescan library",
+                        tint = UltraTextPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
     }
@@ -2110,11 +2114,11 @@ private fun FloatingUltraBottomBar(
         shape = RoundedCornerShape(999.dp),
         color = if (glowEnabled) palette.glassBar else UltraGlass,
         shadowElevation = 12.dp,
-        modifier = modifier.border(
-            1.dp,
-            if (glowEnabled) accentColor.copy(alpha = borderAlpha) else UltraBorder,
-            RoundedCornerShape(999.dp)
-        )
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (glowEnabled) accentColor.copy(alpha = borderAlpha) else UltraBorder
+        ),
+        modifier = modifier
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
