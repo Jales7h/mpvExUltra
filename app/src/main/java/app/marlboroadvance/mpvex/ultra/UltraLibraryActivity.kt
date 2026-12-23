@@ -524,6 +524,7 @@ class UltraLibraryActivity : ComponentActivity() {
                         adaptiveColorEnabled = adaptiveColorEnabled,
                         accentThemeMode = accentThemeMode,
                         glowIntensity = glowIntensity,
+                        glowStrengthPercent = glowStrengthPercent,
                         initialAccentColor = activeAccentColor,
                         onBack = { detailTarget = null },
                         onPlayMedia = { item ->
@@ -570,6 +571,7 @@ class UltraLibraryActivity : ComponentActivity() {
                         adaptiveColorEnabled = adaptiveColorEnabled,
                         accentThemeMode = accentThemeMode,
                         glowIntensity = glowIntensity,
+                        glowStrengthPercent = glowStrengthPercent,
                         heroSessionSeed = heroSessionSeed,
                         initialAccentColor = activeAccentColor,
                         onAccentColorChanged = { activeAccentColor = it },
