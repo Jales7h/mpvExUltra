@@ -234,6 +234,12 @@ class UltraPrefsStore(context: Context) {
         prefs.edit().putBoolean(KEY_ADAPTIVE_COLOR_ENABLED, enabled).apply()
     }
 
+    fun isAmoledBlackEnabled(): Boolean = !isAdaptiveColorEnabled()
+
+    fun setAmoledBlackEnabled(enabled: Boolean) {
+        setAdaptiveColorEnabled(!enabled)
+    }
+
     fun getAccentThemeMode(): String = prefs.getString(KEY_ACCENT_THEME_MODE, "adaptive") ?: "adaptive"
 
     fun setAccentThemeMode(mode: String) {
