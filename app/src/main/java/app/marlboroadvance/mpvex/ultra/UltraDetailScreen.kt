@@ -119,6 +119,7 @@ fun UltraDetailScreen(
     adaptiveColorEnabled: Boolean = true,
     accentThemeMode: String = "adaptive",
     glowIntensity: Int = 2,
+    glowStrengthPercent: Int = glowIntensityToPercent(glowIntensity),
     initialAccentColor: Color = AccentCyan,
     onBack: () -> Unit,
     onPlayMedia: (MediaItem) -> Unit,
@@ -134,7 +135,8 @@ fun UltraDetailScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val safeGlowLevel = glowIntensity.coerceIn(1, 3)
+    val safeGlowPercent = glowStrengthPercent.coerceIn(0, 100)
+    val effectiveGlowEnabled = adaptiveColorEnabled && safeGlowPercent > 0
 
     val kind = when (target) {
         is UltraDetailTarget.Movie -> MediaKind.MOVIE
@@ -295,36 +297,36 @@ fun UltraDetailScreen(
         label = "detail_accent_color"
     )
 
-    val rawPalette = remember(targetAccent, safeGlowLevel) {
-        deriveUltraThemePalette(targetAccent, safeGlowLevel)
+    val rawPalette = remember(targetAccent, safeGlowPercent) {
+        deriveUltraThemePaletteForPercent(targetAccent, safeGlowPercent)
     }
     val animBgTop by animateColorAsState(
-        targetValue = if (adaptiveColorEnabled) rawPalette.bgTop else AmoledBlack,
+        targetValue = if (effectiveGlowEnabled) rawPalette.bgTop else AmoledBlack,
         animationSpec = tween(durationMillis = 850, easing = FastOutSlowInEasing),
         label = "detail_bg_top"
     )
     val animBgMid by animateColorAsState(
-        targetValue = if (adaptiveColorEnabled) rawPalette.bgMid else AmoledBlack,
+        targetValue = if (effectiveGlowEnabled) rawPalette.bgMid else AmoledBlack,
         animationSpec = tween(durationMillis = 850, easing = FastOutSlowInEasing),
         label = "detail_bg_mid"
     )
     val animBgBottom by animateColorAsState(
-        targetValue = if (adaptiveColorEnabled) rawPalette.bgBottom else AmoledBlack,
+        targetValue = if (effectiveGlowEnabled) rawPalette.bgBottom else AmoledBlack,
         animationSpec = tween(durationMillis = 850, easing = FastOutSlowInEasing),
         label = "detail_bg_bottom"
     )
     val animCardSurface by animateColorAsState(
-        targetValue = if (adaptiveColorEnabled) rawPalette.cardSurface else GlassElevated,
+        targetValue = if (effectiveGlowEnabled) rawPalette.cardSurface else GlassElevated,
         animationSpec = tween(durationMillis = 750, easing = FastOutSlowInEasing),
         label = "detail_card_surface"
     )
     val animGlassBar by animateColorAsState(
-        targetValue = if (adaptiveColorEnabled) rawPalette.glassBar else GlassSurface,
+        targetValue = if (effectiveGlowEnabled) rawPalette.glassBar else GlassSurface,
         animationSpec = tween(durationMillis = 750, easing = FastOutSlowInEasing),
         label = "detail_glass_bar"
     )
     val animBorderTint by animateColorAsState(
-        targetValue = if (adaptiveColorEnabled) rawPalette.borderTint else GlassBorder,
+        targetValue = if (effectiveGlowEnabled) rawPalette.borderTint else GlassBorder,
         animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing),
         label = "detail_border_tint"
     )
@@ -349,42 +351,19 @@ fun UltraDetailScreen(
         label = "detail_orb_drift"
     )
 
-    val orbAlpha = when (safeGlowLevel) {
-        1 -> 0.22f
-        3 -> 0.50f
-        else -> 0.38f
-    }
-    val heroTintAlpha = when (safeGlowLevel) {
-        1 -> 0.20f
-        3 -> 0.44f
-        else -> 0.32f
-    }
-    val bloomAlpha = when (safeGlowLevel) {
-        1 -> 0.52f
-        3 -> 0.95f
-        else -> 0.76f
-    }
-    val spreadX = when (safeGlowLevel) {
-        1 -> 12f
-        3 -> 18f
-        else -> 15f
-    }
-    val spreadY = when (safeGlowLevel) {
-        1 -> 9f
-        3 -> 15f
-        else -> 12f
-    }
-    val eyebrowShadowBlur = when (safeGlowLevel) {
-        1 -> 16f
-        3 -> 32f
-        else -> 24f
-    }
+    val orbAlpha = interpolateGlowValue(safeGlowPercent, 0f, 0.22f, 0.38f, 0.50f)
+    val heroTintAlpha = interpolateGlowValue(safeGlowPercent, 0f, 0.20f, 0.32f, 0.44f)
+    val bloomAlpha = interpolateGlowValue(safeGlowPercent, 0f, 0.52f, 0.76f, 0.95f)
+    val spreadX = interpolateGlowValue(safeGlowPercent, 0f, 12f, 15f, 18f)
+    val spreadY = interpolateGlowValue(safeGlowPercent, 0f, 9f, 12f, 15f)
+    val eyebrowShadowBlur = interpolateGlowValue(safeGlowPercent, 0f, 16f, 24f, 32f)
+    val accentBorderAlpha = (0.16f + 0.39f * (safeGlowPercent / 65f)).coerceAtMost(0.62f)
 
     val onAccentColor = if (animatedAccent.luminance() > 0.48f) AmoledBlack else TextPrimary
-    val eyebrowColor = if (adaptiveColorEnabled) lerp(animatedAccent, Color.White, 0.28f) else AccentCyan
-    val accentTextColor = if (adaptiveColorEnabled) lerp(animatedAccent, Color.White, 0.26f) else AccentCyan
-    val activeBorder = if (adaptiveColorEnabled) activePalette.borderTint else GlassBorder
-    val pillSurface = if (adaptiveColorEnabled) activePalette.cardSurface.copy(alpha = 0.80f) else GlassSurface
+    val eyebrowColor = if (effectiveGlowEnabled) lerp(animatedAccent, Color.White, 0.28f) else AccentCyan
+    val accentTextColor = if (effectiveGlowEnabled) lerp(animatedAccent, Color.White, 0.26f) else AccentCyan
+    val activeBorder = if (effectiveGlowEnabled) activePalette.borderTint else GlassBorder
+    val pillSurface = if (effectiveGlowEnabled) activePalette.cardSurface.copy(alpha = 0.80f) else GlassSurface
 
     val isWatched = activePlayItem?.progress?.completed == true
 
@@ -411,7 +390,7 @@ fun UltraDetailScreen(
         modifier = Modifier
             .fillMaxSize()
             .drawBehind {
-                if (adaptiveColorEnabled) {
+                if (effectiveGlowEnabled) {
                     drawRect(
                         brush = Brush.verticalGradient(
                             0.0f to activePalette.bgTop,
@@ -419,40 +398,42 @@ fun UltraDetailScreen(
                             1.0f to activePalette.bgBottom
                         )
                     )
-                    val wave = sin(driftProgress * Math.PI).toFloat()
-                    val orb1Center = Offset(
-                        x = size.width * (0.18f + 0.62f * driftProgress),
-                        y = size.height * (0.48f + 0.10f * wave)
-                    )
-                    val orb2Center = Offset(
-                        x = size.width * (0.84f - 0.60f * driftProgress),
-                        y = size.height * (0.84f - 0.08f * wave)
-                    )
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                animatedAccent.copy(alpha = orbAlpha),
-                                animatedAccent.copy(alpha = orbAlpha * 0.34f),
-                                Color.Transparent
+                    if (orbAlpha > 0.005f) {
+                        val wave = sin(driftProgress * Math.PI).toFloat()
+                        val orb1Center = Offset(
+                            x = size.width * (0.18f + 0.62f * driftProgress),
+                            y = size.height * (0.48f + 0.10f * wave)
+                        )
+                        val orb2Center = Offset(
+                            x = size.width * (0.84f - 0.60f * driftProgress),
+                            y = size.height * (0.84f - 0.08f * wave)
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    animatedAccent.copy(alpha = orbAlpha),
+                                    animatedAccent.copy(alpha = orbAlpha * 0.34f),
+                                    Color.Transparent
+                                ),
+                                center = orb1Center,
+                                radius = size.width * 0.94f
                             ),
-                            center = orb1Center,
-                            radius = size.width * 0.94f
-                        ),
-                        radius = size.width * 0.94f,
-                        center = orb1Center
-                    )
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                animatedAccent.copy(alpha = orbAlpha * 0.78f),
-                                Color.Transparent
+                            radius = size.width * 0.94f,
+                            center = orb1Center
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    animatedAccent.copy(alpha = orbAlpha * 0.78f),
+                                    Color.Transparent
+                                ),
+                                center = orb2Center,
+                                radius = size.width * 0.88f
                             ),
-                            center = orb2Center,
-                            radius = size.width * 0.88f
-                        ),
-                        radius = size.width * 0.88f,
-                        center = orb2Center
-                    )
+                            radius = size.width * 0.88f,
+                            center = orb2Center
+                        )
+                    }
                 } else {
                     drawRect(color = AmoledBlack)
                 }
@@ -527,7 +508,7 @@ fun UltraDetailScreen(
                             )
                         }
 
-                        if (adaptiveColorEnabled) {
+                        if (effectiveGlowEnabled && heroTintAlpha > 0.005f) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -560,7 +541,7 @@ fun UltraDetailScreen(
                         Text(
                             text = eyebrow,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                shadow = if (adaptiveColorEnabled) {
+                                shadow = if (effectiveGlowEnabled && eyebrowShadowBlur > 0.5f) {
                                     Shadow(
                                         color = animatedAccent.copy(alpha = 0.95f),
                                         offset = Offset.Zero,
@@ -739,7 +720,7 @@ fun UltraDetailScreen(
                     ) {
                         Box(
                             modifier = Modifier.drawBehind {
-                                if (adaptiveColorEnabled) {
+                                if (effectiveGlowEnabled && bloomAlpha > 0.005f) {
                                     val sx = spreadX.dp.toPx()
                                     val sy = spreadY.dp.toPx()
                                     drawRoundRect(
@@ -795,14 +776,14 @@ fun UltraDetailScreen(
                             shape = CircleShape,
                             color = when {
                                 isWatched -> animatedAccent.copy(alpha = 0.28f)
-                                adaptiveColorEnabled -> activePalette.glassBar
+                                effectiveGlowEnabled -> activePalette.glassBar
                                 else -> GlassElevated
                             },
                             modifier = Modifier
                                 .size(46.dp)
                                 .border(
                                     1.dp,
-                                    if (adaptiveColorEnabled) animatedAccent.copy(alpha = 0.55f) else GlassBorder,
+                                    if (effectiveGlowEnabled) animatedAccent.copy(alpha = accentBorderAlpha) else GlassBorder,
                                     CircleShape
                                 )
                         ) {
@@ -966,7 +947,7 @@ fun UltraDetailScreen(
                                         if (epNum != null) {
                                             Surface(
                                                 shape = RoundedCornerShape(8.dp),
-                                                color = if (adaptiveColorEnabled) {
+                                                color = if (effectiveGlowEnabled) {
                                                     activePalette.bgTop.copy(alpha = 0.78f)
                                                 } else {
                                                     AmoledBlack.copy(alpha = 0.72f)
@@ -1081,10 +1062,10 @@ fun UltraDetailScreen(
             Surface(
                 onClick = onBack,
                 shape = CircleShape,
-                color = if (adaptiveColorEnabled) activePalette.bgTop.copy(alpha = 0.56f) else AmoledBlack.copy(alpha = 0.55f),
+                color = if (effectiveGlowEnabled) activePalette.bgTop.copy(alpha = 0.56f) else AmoledBlack.copy(alpha = 0.55f),
                 modifier = Modifier.border(
                     1.dp,
-                    if (adaptiveColorEnabled) animatedAccent.copy(alpha = 0.55f) else GlassBorder,
+                    if (effectiveGlowEnabled) animatedAccent.copy(alpha = accentBorderAlpha) else GlassBorder,
                     CircleShape
                 )
             ) {
@@ -1114,12 +1095,12 @@ fun UltraDetailScreen(
                         .size(44.dp)
                         .clip(CircleShape)
                         .background(
-                            if (adaptiveColorEnabled) activePalette.bgTop.copy(alpha = 0.56f)
+                            if (effectiveGlowEnabled) activePalette.bgTop.copy(alpha = 0.56f)
                             else AmoledBlack.copy(alpha = 0.55f)
                         )
                         .border(
                             1.dp,
-                            if (adaptiveColorEnabled) animatedAccent.copy(alpha = 0.55f) else GlassBorder,
+                            if (effectiveGlowEnabled) animatedAccent.copy(alpha = accentBorderAlpha) else GlassBorder,
                             CircleShape
                         )
                 ) {
@@ -1133,7 +1114,7 @@ fun UltraDetailScreen(
                 DropdownMenu(
                     expanded = menuExpanded,
                     onDismissRequest = { menuExpanded = false },
-                    containerColor = if (adaptiveColorEnabled) activePalette.cardSurface else GlassElevated
+                    containerColor = if (effectiveGlowEnabled) activePalette.cardSurface else GlassElevated
                 ) {
                     DropdownMenuItem(
                         text = { Text("Select data", color = accentTextColor, fontWeight = FontWeight.SemiBold) },
@@ -1196,7 +1177,7 @@ fun UltraDetailScreen(
         var newName by remember(activePlayItem.id) { mutableStateOf(stem) }
         AlertDialog(
             onDismissRequest = { showRenameDialog = false },
-            containerColor = if (adaptiveColorEnabled) activePalette.cardSurface else GlassElevated,
+            containerColor = if (effectiveGlowEnabled) activePalette.cardSurface else GlassElevated,
             title = { Text("Rename file", color = TextPrimary) },
             text = {
                 OutlinedTextField(
@@ -1232,7 +1213,7 @@ fun UltraDetailScreen(
     if (showDeleteDialog && activePlayItem != null) {
         AlertDialog(
             onDismissRequest = { showDeleteDialog = false },
-            containerColor = if (adaptiveColorEnabled) activePalette.cardSurface else GlassElevated,
+            containerColor = if (effectiveGlowEnabled) activePalette.cardSurface else GlassElevated,
             title = { Text("Delete video?", color = TextPrimary) },
             text = {
                 Text(
@@ -1261,7 +1242,7 @@ fun UltraDetailScreen(
     if (showMoreInfoDialog) {
         AlertDialog(
             onDismissRequest = { showMoreInfoDialog = false },
-            containerColor = if (adaptiveColorEnabled) activePalette.cardSurface else GlassElevated,
+            containerColor = if (effectiveGlowEnabled) activePalette.cardSurface else GlassElevated,
             title = { Text("More information", color = TextPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1289,7 +1270,7 @@ fun UltraDetailScreen(
             initialQuery = baseTitle,
             kind = kind,
             hasManualOverride = tmdbMeta?.isManualOverride == true,
-            adaptiveColorEnabled = adaptiveColorEnabled,
+            adaptiveColorEnabled = effectiveGlowEnabled,
             accentColor = animatedAccent,
             accentTextColor = accentTextColor,
             onAccentColor = onAccentColor,
