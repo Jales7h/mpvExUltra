@@ -125,11 +125,7 @@ fun UltraSettingsScreen(
     adaptiveColorEnabled: Boolean,
     accentThemeMode: String,
     glowIntensity: Int,
-    glowStrengthPercent: Int = when (glowIntensity.coerceIn(1, 3)) {
-        1 -> 30
-        3 -> 100
-        else -> 65
-    },
+    glowStrengthPercent: Int = glowIntensityToPercent(glowIntensity),
     adaptiveAccentColor: Color = SettingsCyan,
     hasStoragePermission: Boolean,
     customFolders: List<String> = emptyList(),
@@ -180,11 +176,7 @@ fun UltraSettingsScreen(
     }
 
     val displayedGlowPercent = sliderGlowValue.roundToInt().coerceIn(0, 100)
-    val derivedGlowLevel = when {
-        displayedGlowPercent <= 35 -> 1
-        displayedGlowPercent <= 72 -> 2
-        else -> 3
-    }
+    val effectiveGlowEnabled = adaptiveColorEnabled && displayedGlowPercent > 0
     val strengthLabel = when {
         displayedGlowPercent == 0 -> "Off"
         displayedGlowPercent <= 35 -> "Soft"
@@ -201,37 +193,37 @@ fun UltraSettingsScreen(
     }
     val activeAccent by animateColorAsState(
         targetValue = targetAccent,
-        animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 400, easing = FastOutSlowInEasing),
         label = "settings_accent"
     )
     val onActiveAccent = if (activeAccent.luminance() > 0.48f) SettingsBlack else SettingsTextPrimary
 
-    val rawPalette = remember(targetAccent, derivedGlowLevel) {
-        deriveUltraThemePalette(targetAccent, derivedGlowLevel)
+    val rawPalette = remember(targetAccent, displayedGlowPercent) {
+        deriveUltraThemePaletteForPercent(targetAccent, displayedGlowPercent)
     }
     val bgTop by animateColorAsState(
-        targetValue = if (adaptiveColorEnabled) rawPalette.bgTop else SettingsBlack,
-        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        targetValue = if (effectiveGlowEnabled) rawPalette.bgTop else SettingsBlack,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "settings_bg_top"
     )
     val bgMid by animateColorAsState(
-        targetValue = if (adaptiveColorEnabled) rawPalette.bgMid else SettingsBlack,
-        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        targetValue = if (effectiveGlowEnabled) rawPalette.bgMid else SettingsBlack,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "settings_bg_mid"
     )
     val bgBottom by animateColorAsState(
-        targetValue = if (adaptiveColorEnabled) rawPalette.bgBottom else SettingsBlack,
-        animationSpec = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+        targetValue = if (effectiveGlowEnabled) rawPalette.bgBottom else SettingsBlack,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "settings_bg_bottom"
     )
     val cardBg by animateColorAsState(
-        targetValue = if (adaptiveColorEnabled) rawPalette.cardSurface else SettingsCard,
-        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
+        targetValue = if (effectiveGlowEnabled) rawPalette.cardSurface else SettingsCard,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "settings_card_bg"
     )
     val cardBorder by animateColorAsState(
-        targetValue = if (adaptiveColorEnabled) rawPalette.borderTint else SettingsBorder,
-        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
+        targetValue = if (effectiveGlowEnabled) rawPalette.borderTint else SettingsBorder,
+        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "settings_card_border"
     )
 
@@ -245,7 +237,7 @@ fun UltraSettingsScreen(
         ),
         label = "settings_drift"
     )
-    val orbAlpha = (sliderGlowValue / 100f).coerceIn(0f, 1f) * 0.38f
+    val orbAlpha = interpolateGlowValue(displayedGlowPercent, 0f, 0.22f, 0.38f, 0.50f) * 0.78f
 
     val versionLabel = remember {
         "v${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})"
@@ -255,7 +247,7 @@ fun UltraSettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .drawBehind {
-                if (adaptiveColorEnabled) {
+                if (effectiveGlowEnabled) {
                     drawRect(
                         brush = Brush.verticalGradient(
                             0.0f to bgTop,
@@ -310,15 +302,17 @@ fun UltraSettingsScreen(
                     Surface(
                         onClick = onBack,
                         shape = CircleShape,
-                        color = if (adaptiveColorEnabled) {
-                            lerp(cardBg, activeAccent, 0.10f)
+                        color = if (effectiveGlowEnabled) {
+                            lerp(cardBg, activeAccent, 0.10f * (displayedGlowPercent / 65f).coerceAtMost(1f))
                         } else {
                             SettingsCard
                         },
                         border = BorderStroke(
                             width = 1.dp,
-                            color = if (adaptiveColorEnabled) {
-                                activeAccent.copy(alpha = 0.42f)
+                            color = if (effectiveGlowEnabled) {
+                                activeAccent.copy(
+                                    alpha = (0.16f + 0.26f * (displayedGlowPercent / 65f)).coerceAtMost(0.50f)
+                                )
                             } else {
                                 Color.White.copy(alpha = 0.16f)
                             }
@@ -626,7 +620,7 @@ fun UltraSettingsScreen(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = "Slide left or right to adjust background glow",
+                                    text = "Slide left or right — updates every 1% across the app",
                                     color = SettingsTextMuted,
                                     fontSize = 12.sp
                                 )
@@ -948,7 +942,7 @@ fun UltraSettingsScreen(
 
         AlertDialog(
             onDismissRequest = { showExcludedDialog = false },
-            containerColor = if (adaptiveColorEnabled) cardBg else Color(0xFF14151B),
+            containerColor = if (effectiveGlowEnabled) cardBg else Color(0xFF14151B),
             title = {
                 Text(
                     text = "Excluded folders",
@@ -1073,7 +1067,7 @@ fun UltraSettingsScreen(
     updateInfo?.let { info ->
         AlertDialog(
             onDismissRequest = { updateInfo = null },
-            containerColor = if (adaptiveColorEnabled) cardBg else Color(0xFF14151B),
+            containerColor = if (effectiveGlowEnabled) cardBg else Color(0xFF14151B),
             title = {
                 Text(
                     text = "Update available (${info.latestVersion})",
