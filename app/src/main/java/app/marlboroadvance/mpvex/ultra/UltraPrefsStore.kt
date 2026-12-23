@@ -252,6 +252,12 @@ class UltraPrefsStore(context: Context) {
         prefs.edit().putInt(KEY_GLOW_INTENSITY, level.coerceIn(1, 3)).apply()
     }
 
+    fun getIgnoredUpdateVersion(): String? = prefs.getString(KEY_IGNORED_UPDATE_VERSION, null)
+
+    fun setIgnoredUpdateVersion(version: String) {
+        prefs.edit().putString(KEY_IGNORED_UPDATE_VERSION, version).apply()
+    }
+
     private fun loadJsonMap(prefKey: String): LinkedHashMap<String, String> {
         val raw = prefs.getString(prefKey, null) ?: return LinkedHashMap()
         return runCatching {
@@ -286,5 +292,6 @@ class UltraPrefsStore(context: Context) {
         private const val KEY_ADAPTIVE_COLOR_ENABLED = "adaptive_color_enabled"
         private const val KEY_ACCENT_THEME_MODE = "accent_theme_mode"
         private const val KEY_GLOW_INTENSITY = "glow_intensity"
+        private const val KEY_IGNORED_UPDATE_VERSION = "ignored_update_version"
     }
 }
