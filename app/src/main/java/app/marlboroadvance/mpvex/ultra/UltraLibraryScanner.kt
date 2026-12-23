@@ -257,11 +257,10 @@ object UltraLibraryScanner {
             val mpvStateMap = mpvPlaybackStates.associateBy { it.mediaTitle }
             val cachedTmdb = loadTmdbCache(context)
 
-            val mediaStoreScanned = queryMediaStore(context, hideNonMediaClips)
+            val mediaStoreScanned = queryMediaStore(context)
             val rawScanned = if (deepScan) {
                 val deepScanned = queryDeepFilesystem(
                     customFolders = customFolders,
-                    hideNonMediaClips = hideNonMediaClips,
                     existingPaths = mediaStoreScanned.mapNotNull { it.stablePath?.lowercase(Locale.ROOT) }.toHashSet()
                 )
                 mediaStoreScanned + deepScanned
@@ -274,6 +273,7 @@ object UltraLibraryScanner {
                     isLoading = false,
                     movies = emptyList(),
                     series = emptyList(),
+                    folders = emptyList(),
                     continueWatching = emptyList(),
                     watchlistKeys = emptySet(),
                     errorMessage = null
@@ -333,6 +333,7 @@ object UltraLibraryScanner {
                 isLoading = false,
                 movies = emptyList(),
                 series = emptyList(),
+                folders = emptyList(),
                 continueWatching = emptyList(),
                 watchlistKeys = emptySet(),
                 errorMessage = e.message ?: "Failed to scan local library"
@@ -357,7 +358,32 @@ object UltraLibraryScanner {
         val series = buildSeriesGroups(items, overrides)
             .filter { group -> !strictMetaFilter || group.tmdb != null }
 
+        val matchedMovieIds = movies.map { it.id }.toHashSet()
         val matchedSeriesKeys = series.map { it.key }.toHashSet()
+        val matchedEpisodeIds = series.flatMap { it.episodes }.map { it.id }.toHashSet()
+
+        // Option A: File-level filter — Folders tab only shows videos NOT matched as a Movie or Series episode
+        val unmatchedVideos = items.filter { item ->
+            item.id !in matchedMovieIds && item.id !in matchedEpisodeIds
+        }
+
+        val folders = unmatchedVideos
+            .groupBy { item ->
+                val p = item.folderPath.trim('/').ifBlank { item.folderName.ifBlank { "Internal Storage" } }
+                p.lowercase(Locale.ROOT)
+            }
+            .map { (key, list) ->
+                val first = list.first()
+                val displayName = first.folderName.ifBlank { "Internal Storage" }
+                val displayPath = first.folderPath.trim('/').ifBlank { displayName }
+                FolderGroup(
+                    key = key,
+                    name = displayName,
+                    path = displayPath,
+                    videos = list.sortedBy { it.fileName.lowercase(Locale.ROOT) }
+                )
+            }
+            .sortedBy { it.name.lowercase(Locale.ROOT) }
 
         val continueWatching = items
             .filter { item ->
@@ -371,6 +397,7 @@ object UltraLibraryScanner {
             isLoading = false,
             movies = movies,
             series = series,
+            folders = folders,
             continueWatching = continueWatching,
             watchlistKeys = emptySet(),
             errorMessage = null
@@ -379,7 +406,6 @@ object UltraLibraryScanner {
 
     private fun queryDeepFilesystem(
         customFolders: List<String>,
-        hideNonMediaClips: Boolean,
         existingPaths: HashSet<String>
     ): List<ScannedRawItem> {
         val storageRoot = Environment.getExternalStorageDirectory()
@@ -431,12 +457,6 @@ object UltraLibraryScanner {
                             .trimStart('/')
                             .substringBeforeLast('/', "")
 
-                        if (!isCustomRoot && hideNonMediaClips &&
-                            (isExcludedPath(relativePath) || isCameraOrJunkName(file.name))
-                        ) {
-                            return@forEach
-                        }
-
                         val fileUri = Uri.fromFile(file).toString()
                         val built = buildRawItem(
                             id = absKey.hashCode().toLong().and(0x7fffffffL).toString(),
@@ -463,7 +483,9 @@ object UltraLibraryScanner {
         relativePath: String,
         stablePath: String?
     ): ScannedRawItem {
-        val folderName = extractMeaningfulFolder(relativePath)
+        val cleanRelPath = relativePath.trim().trim('/')
+        val actualFolderName = cleanRelPath.substringAfterLast('/', "").ifBlank { "Internal Storage" }
+        val folderName = extractMeaningfulFolder(cleanRelPath)
         val seMatch = seasonEpisodeRegex.find(fileName)
         val epMatch = if (seMatch == null) episodeOnlyRegex.find(fileName) else null
 
@@ -480,15 +502,16 @@ object UltraLibraryScanner {
             episode != null ||
             (folderName != null && seriesFolderRegex.containsMatchIn(folderName))
 
+        val isExcludedFolder = isExcludedPath(cleanRelPath)
         val kind = when {
-            isCameraOrJunkName(fileName) -> MediaKind.OTHER
+            isCameraOrJunkName(fileName) || isExcludedFolder -> MediaKind.OTHER
             isSeries -> MediaKind.SERIES_EPISODE
             else -> MediaKind.MOVIE
         }
 
         val title = cleanTitle(fileName).ifBlank { fileName.substringBeforeLast('.', fileName) }
 
-        val seriesKey = if (isSeries) {
+        val seriesKey = if (isSeries && !isExcludedFolder) {
             val base = folderName?.let { cleanTitle(it) }
                 ?.takeIf { it.isNotBlank() }
                 ?: title
@@ -511,7 +534,9 @@ object UltraLibraryScanner {
                 durationMs = durationMs,
                 seriesKey = seriesKey,
                 seasonNumber = season,
-                episodeNumber = episode
+                episodeNumber = episode,
+                folderName = actualFolderName,
+                folderPath = cleanRelPath
             ),
             stablePath = stablePath
         )
@@ -597,7 +622,7 @@ object UltraLibraryScanner {
         return item.durationMs in 1L until 180_000L && item.tmdb == null && !yearRegex.containsMatchIn(stem)
     }
 
-    private fun queryMediaStore(context: Context, hideNonMediaClips: Boolean): List<ScannedRawItem> {
+    private fun queryMediaStore(context: Context): List<ScannedRawItem> {
         val collection: Uri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
         val projection = arrayOf(
             MediaStore.Video.Media._ID,
@@ -626,10 +651,6 @@ object UltraLibraryScanner {
                 val durationMs = cursor.getLong(durationCol).coerceAtLeast(0L)
                 val relativePath = cursor.getString(pathCol).orEmpty()
                 val dataPath = if (dataCol != -1) cursor.getString(dataCol) else null
-
-                if (hideNonMediaClips && (isExcludedPath(relativePath) || isCameraOrJunkName(fileName))) {
-                    continue
-                }
 
                 val stablePath = dataPath?.takeIf { it.isNotBlank() } ?: run {
                     if (relativePath.isNotBlank()) {
@@ -718,7 +739,6 @@ object UltraLibraryScanner {
             return dirty
         }
 
-        // Batch 1: Push first 4 posters to UI immediately so the screen fills in 1-2 sec
         val firstDirty = fetchBatch(firstBatch)
         if (firstDirty) {
             saveTmdbCache(context, cachedTmdb)
@@ -727,7 +747,6 @@ object UltraLibraryScanner {
             }
         }
 
-        // Batch 2: Fetch remaining posters in parallel at full speed
         val restDirty = fetchBatch(remainingBatch)
         if (restDirty) {
             saveTmdbCache(context, cachedTmdb)
