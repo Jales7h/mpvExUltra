@@ -177,8 +177,40 @@ class UltraPrefsStore(context: Context) {
         return result
     }
 
-    fun getCustomFolders(): List<String> {
-        val raw = prefs.getString(KEY_CUSTOM_FOLDERS, null) ?: return emptyList()
+    fun getCustomFolders(): List<String> = loadStringList(KEY_CUSTOM_FOLDERS)
+
+    fun addCustomFolder(path: String) {
+        val clean = path.trim().trimEnd('/')
+        if (clean.isBlank()) return
+        val updated = (getCustomFolders() + clean).distinct()
+        saveStringList(KEY_CUSTOM_FOLDERS, updated)
+    }
+
+    fun removeCustomFolder(path: String) {
+        val updated = getCustomFolders().filterNot { it == path }
+        saveStringList(KEY_CUSTOM_FOLDERS, updated)
+    }
+
+    fun getExcludedFolders(): List<String> = loadStringList(KEY_EXCLUDED_FOLDERS)
+
+    fun addExcludedFolder(path: String) {
+        val clean = path.trim().trimEnd('/')
+        if (clean.isBlank()) return
+        val existing = getExcludedFolders()
+        if (existing.any { it.equals(clean, ignoreCase = true) }) return
+        saveStringList(KEY_EXCLUDED_FOLDERS, existing + clean)
+    }
+
+    fun removeExcludedFolder(path: String) {
+        val clean = path.trim().trimEnd('/')
+        val updated = getExcludedFolders().filterNot {
+            it == path || it.trimEnd('/').equals(clean, ignoreCase = true)
+        }
+        saveStringList(KEY_EXCLUDED_FOLDERS, updated)
+    }
+
+    private fun loadStringList(prefKey: String): List<String> {
+        val raw = prefs.getString(prefKey, null) ?: return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
             buildList {
@@ -190,22 +222,10 @@ class UltraPrefsStore(context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    fun addCustomFolder(path: String) {
-        val clean = path.trim()
-        if (clean.isBlank()) return
-        val updated = (getCustomFolders() + clean).distinct()
-        saveCustomFolders(updated)
-    }
-
-    fun removeCustomFolder(path: String) {
-        val updated = getCustomFolders().filterNot { it == path }
-        saveCustomFolders(updated)
-    }
-
-    private fun saveCustomFolders(folders: List<String>) {
+    private fun saveStringList(prefKey: String, folders: List<String>) {
         val arr = JSONArray()
         folders.forEach { arr.put(it) }
-        prefs.edit().putString(KEY_CUSTOM_FOLDERS, arr.toString()).apply()
+        prefs.edit().putString(prefKey, arr.toString()).apply()
     }
 
     fun getWatchlistKeys(): Set<String> = emptySet()
@@ -249,7 +269,43 @@ class UltraPrefsStore(context: Context) {
     fun getGlowIntensity(): Int = prefs.getInt(KEY_GLOW_INTENSITY, 2).coerceIn(1, 3)
 
     fun setGlowIntensity(level: Int) {
-        prefs.edit().putInt(KEY_GLOW_INTENSITY, level.coerceIn(1, 3)).apply()
+        val safe = level.coerceIn(1, 3)
+        prefs.edit()
+            .putInt(KEY_GLOW_INTENSITY, safe)
+            .putInt(
+                KEY_GLOW_STRENGTH_PERCENT,
+                when (safe) {
+                    1 -> 30
+                    3 -> 100
+                    else -> 65
+                }
+            )
+            .apply()
+    }
+
+    fun getGlowStrengthPercent(): Int {
+        return if (prefs.contains(KEY_GLOW_STRENGTH_PERCENT)) {
+            prefs.getInt(KEY_GLOW_STRENGTH_PERCENT, 65).coerceIn(0, 100)
+        } else {
+            when (getGlowIntensity()) {
+                1 -> 30
+                3 -> 100
+                else -> 65
+            }
+        }
+    }
+
+    fun setGlowStrengthPercent(percent: Int) {
+        val safe = percent.coerceIn(0, 100)
+        val mappedLevel = when {
+            safe <= 35 -> 1
+            safe <= 72 -> 2
+            else -> 3
+        }
+        prefs.edit()
+            .putInt(KEY_GLOW_STRENGTH_PERCENT, safe)
+            .putInt(KEY_GLOW_INTENSITY, mappedLevel)
+            .apply()
     }
 
     fun getIgnoredUpdateVersion(): String? = prefs.getString(KEY_IGNORED_UPDATE_VERSION, null)
@@ -286,12 +342,14 @@ class UltraPrefsStore(context: Context) {
         private const val KEY_PROGRESS = "playback_progress_json"
         private const val KEY_OVERRIDES = "tmdb_overrides_json"
         private const val KEY_CUSTOM_FOLDERS = "custom_scan_folders_json"
+        private const val KEY_EXCLUDED_FOLDERS = "excluded_scan_folders_json"
         private const val KEY_HIDE_SHORT_CLIPS = "hide_short_clips"
         private const val KEY_SHOW_RATINGS = "show_ratings"
         private const val KEY_GRID_COLUMNS = "grid_columns"
         private const val KEY_ADAPTIVE_COLOR_ENABLED = "adaptive_color_enabled"
         private const val KEY_ACCENT_THEME_MODE = "accent_theme_mode"
         private const val KEY_GLOW_INTENSITY = "glow_intensity"
+        private const val KEY_GLOW_STRENGTH_PERCENT = "glow_strength_percent"
         private const val KEY_IGNORED_UPDATE_VERSION = "ignored_update_version"
     }
 }
