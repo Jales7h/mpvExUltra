@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Environment
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -12,8 +13,8 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -47,16 +49,24 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,10 +79,12 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.marlboroadvance.mpvex.BuildConfig
@@ -82,6 +94,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private val SettingsBlack = Color(0xFF000000)
@@ -111,9 +125,16 @@ fun UltraSettingsScreen(
     adaptiveColorEnabled: Boolean,
     accentThemeMode: String,
     glowIntensity: Int,
+    glowStrengthPercent: Int = when (glowIntensity.coerceIn(1, 3)) {
+        1 -> 30
+        3 -> 100
+        else -> 65
+    },
     adaptiveAccentColor: Color = SettingsCyan,
     hasStoragePermission: Boolean,
     customFolders: List<String> = emptyList(),
+    excludedFolders: List<String> = emptyList(),
+    availableFolders: List<String> = emptyList(),
     onBack: () -> Unit,
     onToggleHideShortClips: (Boolean) -> Unit,
     onToggleShowRatings: (Boolean) -> Unit,
@@ -121,8 +142,20 @@ fun UltraSettingsScreen(
     onToggleAdaptiveColor: (Boolean) -> Unit,
     onSelectAccentThemeMode: (String) -> Unit,
     onSelectGlowIntensity: (Int) -> Unit,
+    onChangeGlowStrengthPercent: (Int) -> Unit = { pct ->
+        onSelectGlowIntensity(
+            when {
+                pct <= 35 -> 1
+                pct <= 72 -> 2
+                else -> 3
+            }
+        )
+    },
     onAddCustomFolder: () -> Unit = {},
     onRemoveCustomFolder: (String) -> Unit = {},
+    onAddExcludedFolder: () -> Unit = {},
+    onExcludeFolderPath: (String) -> Unit = {},
+    onRemoveExcludedFolder: (String) -> Unit = {},
     onRescanLibrary: () -> Unit,
     onClearMetadataCache: () -> Unit,
     onClearManualOverrides: () -> Unit,
@@ -132,9 +165,32 @@ fun UltraSettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val storageRoot = remember {
+        runCatching { Environment.getExternalStorageDirectory().absolutePath.trimEnd('/') }.getOrDefault("")
+    }
+
     var statusNotice by remember { mutableStateOf<String?>(null) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+    var showExcludedDialog by remember { mutableStateOf(false) }
+    var sliderGlowValue by remember { mutableFloatStateOf(glowStrengthPercent.coerceIn(0, 100).toFloat()) }
+
+    LaunchedEffect(glowStrengthPercent) {
+        sliderGlowValue = glowStrengthPercent.coerceIn(0, 100).toFloat()
+    }
+
+    val displayedGlowPercent = sliderGlowValue.roundToInt().coerceIn(0, 100)
+    val derivedGlowLevel = when {
+        displayedGlowPercent <= 35 -> 1
+        displayedGlowPercent <= 72 -> 2
+        else -> 3
+    }
+    val strengthLabel = when {
+        displayedGlowPercent == 0 -> "Off"
+        displayedGlowPercent <= 35 -> "Soft"
+        displayedGlowPercent <= 72 -> "Bright"
+        else -> "Ultra"
+    }
 
     val targetAccent = remember(adaptiveColorEnabled, accentThemeMode, adaptiveAccentColor) {
         when {
@@ -150,8 +206,8 @@ fun UltraSettingsScreen(
     )
     val onActiveAccent = if (activeAccent.luminance() > 0.48f) SettingsBlack else SettingsTextPrimary
 
-    val rawPalette = remember(targetAccent, glowIntensity) {
-        deriveUltraThemePalette(targetAccent, glowIntensity)
+    val rawPalette = remember(targetAccent, derivedGlowLevel) {
+        deriveUltraThemePalette(targetAccent, derivedGlowLevel)
     }
     val bgTop by animateColorAsState(
         targetValue = if (adaptiveColorEnabled) rawPalette.bgTop else SettingsBlack,
@@ -189,11 +245,7 @@ fun UltraSettingsScreen(
         ),
         label = "settings_drift"
     )
-    val orbAlpha = when (glowIntensity.coerceIn(1, 3)) {
-        1 -> 0.14f
-        3 -> 0.34f
-        else -> 0.24f
-    }
+    val orbAlpha = (sliderGlowValue / 100f).coerceIn(0f, 1f) * 0.38f
 
     val versionLabel = remember {
         "v${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})"
@@ -211,23 +263,25 @@ fun UltraSettingsScreen(
                             1.0f to bgBottom
                         )
                     )
-                    val wave = sin(drift * Math.PI).toFloat()
-                    val center = Offset(
-                        x = size.width * (0.20f + 0.60f * drift),
-                        y = size.height * (0.28f + 0.18f * wave)
-                    )
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                activeAccent.copy(alpha = orbAlpha),
-                                Color.Transparent
+                    if (orbAlpha > 0.005f) {
+                        val wave = sin(drift * Math.PI).toFloat()
+                        val center = Offset(
+                            x = size.width * (0.20f + 0.60f * drift),
+                            y = size.height * (0.28f + 0.18f * wave)
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    activeAccent.copy(alpha = orbAlpha),
+                                    Color.Transparent
+                                ),
+                                center = center,
+                                radius = size.width * 0.90f
                             ),
-                            center = center,
-                            radius = size.width * 0.90f
-                        ),
-                        radius = size.width * 0.90f,
-                        center = center
-                    )
+                            radius = size.width * 0.90f,
+                            center = center
+                        )
+                    }
                 } else {
                     drawRect(color = SettingsBlack)
                 }
@@ -256,12 +310,23 @@ fun UltraSettingsScreen(
                     Surface(
                         onClick = onBack,
                         shape = CircleShape,
-                        color = cardBg,
-                        modifier = Modifier.border(1.dp, cardBorder, CircleShape)
+                        color = if (adaptiveColorEnabled) {
+                            lerp(cardBg, activeAccent, 0.10f)
+                        } else {
+                            SettingsCard
+                        },
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (adaptiveColorEnabled) {
+                                activeAccent.copy(alpha = 0.42f)
+                            } else {
+                                Color.White.copy(alpha = 0.16f)
+                            }
+                        )
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
@@ -293,9 +358,8 @@ fun UltraSettingsScreen(
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = SettingsGreen.copy(alpha = 0.16f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, SettingsGreen.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        border = BorderStroke(1.dp, SettingsGreen.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             text = statusNotice.orEmpty(),
@@ -339,40 +403,47 @@ fun UltraSettingsScreen(
 
             if (customFolders.isNotEmpty()) {
                 items(customFolders, key = { "folder_$it" }) { folderPath ->
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = cardBg,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, cardBorder, RoundedCornerShape(14.dp))
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = folderPath,
-                                color = SettingsTextMuted,
-                                fontSize = 12.sp,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 8.dp)
-                            )
-                            Text(
-                                text = "Remove",
-                                color = Color(0xFFFF5A5F),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onRemoveCustomFolder(folderPath) }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
+                    SettingsFolderChipRow(
+                        folderText = formatDisplayFolderPath(folderPath, storageRoot),
+                        cardColor = cardBg,
+                        borderColor = cardBorder,
+                        actionText = "Remove",
+                        onAction = {
+                            onRemoveCustomFolder(folderPath)
+                            statusNotice = "Custom folder removed."
                         }
-                    }
+                    )
+                }
+            }
+
+            item {
+                SettingsActionCard(
+                    icon = Icons.Outlined.VisibilityOff,
+                    title = "Excluded folders",
+                    subtitle = if (excludedFolders.isEmpty()) {
+                        "Hide unwanted folders from Movies, Series & Folders"
+                    } else {
+                        "${excludedFolders.size} folder(s) hidden — tap to manage"
+                    },
+                    accentColor = activeAccent,
+                    cardColor = cardBg,
+                    borderColor = cardBorder,
+                    onClick = { showExcludedDialog = true }
+                )
+            }
+
+            if (excludedFolders.isNotEmpty()) {
+                items(excludedFolders, key = { "excluded_$it" }) { folderPath ->
+                    SettingsFolderChipRow(
+                        folderText = formatDisplayFolderPath(folderPath, storageRoot),
+                        cardColor = cardBg,
+                        borderColor = cardBorder,
+                        actionText = "Show",
+                        onAction = {
+                            onRemoveExcludedFolder(folderPath)
+                            statusNotice = "Folder restored. Rescanning..."
+                        }
+                    )
                 }
             }
 
@@ -418,10 +489,10 @@ fun UltraSettingsScreen(
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = cardBg,
+                    border = BorderStroke(1.dp, cardBorder),
                     modifier = Modifier
                         .fillMaxWidth()
                         .alpha(if (adaptiveColorEnabled) 1f else 0.45f)
-                        .border(1.dp, cardBorder, RoundedCornerShape(18.dp))
                 ) {
                     Column(
                         modifier = Modifier
@@ -445,15 +516,20 @@ fun UltraSettingsScreen(
                         Spacer(modifier = Modifier.height(12.dp))
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             items(ultraAccentPresets, key = { it.key }) { preset ->
                                 val selected = accentThemeMode == preset.key
-                                val pillBg = if (selected) preset.swatch else Color(0xFF1E2028)
-                                val pillText = if (selected && preset.swatch.luminance() > 0.48f) {
-                                    SettingsBlack
-                                } else {
-                                    SettingsTextPrimary
+                                val dotColor = if (preset.key == "adaptive") adaptiveAccentColor else preset.swatch
+                                val chipFill = when {
+                                    !selected -> Color.White.copy(alpha = 0.055f)
+                                    preset.key == "adaptive" -> adaptiveAccentColor.copy(alpha = 0.22f)
+                                    else -> preset.swatch.copy(alpha = 0.22f)
+                                }
+                                val chipBorderColor = when {
+                                    selected && preset.key == "adaptive" -> adaptiveAccentColor.copy(alpha = 0.90f)
+                                    selected -> preset.swatch.copy(alpha = 0.92f)
+                                    else -> Color.White.copy(alpha = 0.14f)
                                 }
 
                                 Surface(
@@ -463,50 +539,56 @@ fun UltraSettingsScreen(
                                         }
                                     },
                                     enabled = adaptiveColorEnabled,
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = pillBg,
-                                    modifier = Modifier.border(
-                                        width = 1.dp,
-                                        color = if (selected) preset.swatch else Color.White.copy(alpha = 0.12f),
-                                        shape = RoundedCornerShape(999.dp)
+                                    shape = CircleShape,
+                                    color = chipFill,
+                                    border = BorderStroke(
+                                        width = if (selected) 1.5.dp else 1.dp,
+                                        color = chipBorderColor
                                     )
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        if (preset.key == "adaptive") {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(12.dp)
-                                                    .clip(CircleShape)
-                                                    .background(
-                                                        Brush.linearGradient(
-                                                            listOf(
-                                                                Color(0xFF26D0E8),
-                                                                Color(0xFFC04CFF),
-                                                                Color(0xFFFFD426)
+                                        Box(
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (selected) dotColor.copy(alpha = 0.28f) else Color.Transparent
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (preset.key == "adaptive") {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(10.dp)
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            Brush.linearGradient(
+                                                                listOf(
+                                                                    Color(0xFF26D0E8),
+                                                                    Color(0xFFC04CFF),
+                                                                    Color(0xFFFFD426)
+                                                                )
                                                             )
                                                         )
-                                                    )
-                                            )
-                                        } else {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(12.dp)
-                                                    .clip(CircleShape)
-                                                    .background(
-                                                        if (selected) pillText.copy(alpha = 0.85f)
-                                                        else preset.swatch
-                                                    )
-                                            )
+                                                )
+                                            } else {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(10.dp)
+                                                        .clip(CircleShape)
+                                                        .background(preset.swatch)
+                                                )
+                                            }
                                         }
-                                        Spacer(modifier = Modifier.width(7.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
                                         Text(
                                             text = preset.label,
-                                            color = pillText,
+                                            color = if (selected) SettingsTextPrimary else SettingsTextMuted,
                                             fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
                                         )
                                     }
                                 }
@@ -520,62 +602,107 @@ fun UltraSettingsScreen(
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = cardBg,
+                    border = BorderStroke(1.dp, cardBorder),
                     modifier = Modifier
                         .fillMaxWidth()
                         .alpha(if (adaptiveColorEnabled) 1f else 0.45f)
-                        .border(1.dp, cardBorder, RoundedCornerShape(18.dp))
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 10.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "Glow strength",
-                                color = SettingsTextPrimary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "Bright is recommended for balance",
-                                color = SettingsTextMuted,
-                                fontSize = 12.sp
-                            )
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text(
+                                    text = "Glow strength",
+                                    color = SettingsTextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "Slide left or right to adjust background glow",
+                                    color = SettingsTextMuted,
+                                    fontSize = 12.sp
+                                )
+                            }
+
+                            Surface(
+                                shape = CircleShape,
+                                color = activeAccent.copy(alpha = 0.18f),
+                                border = BorderStroke(1.dp, activeAccent.copy(alpha = 0.48f))
+                            ) {
+                                Text(
+                                    text = "$displayedGlowPercent% • $strengthLabel",
+                                    color = SettingsTextPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Slider(
+                            value = sliderGlowValue,
+                            onValueChange = { value ->
+                                sliderGlowValue = value.coerceIn(0f, 100f)
+                            },
+                            onValueChangeFinished = {
+                                onChangeGlowStrengthPercent(sliderGlowValue.roundToInt().coerceIn(0, 100))
+                            },
+                            enabled = adaptiveColorEnabled,
+                            valueRange = 0f..100f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = if (adaptiveColorEnabled) {
+                                    lerp(activeAccent, Color.White, 0.25f)
+                                } else {
+                                    Color.White
+                                },
+                                activeTrackColor = activeAccent,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.14f),
+                                disabledThumbColor = Color.White.copy(alpha = 0.45f),
+                                disabledActiveTrackColor = activeAccent.copy(alpha = 0.35f),
+                                disabledInactiveTrackColor = Color.White.copy(alpha = 0.08f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
                             listOf(
-                                1 to "Soft",
-                                2 to "Bright",
-                                3 to "Ultra"
-                            ).forEach { (level, label) ->
-                                val active = glowIntensity == level
-                                Surface(
-                                    onClick = {
-                                        if (adaptiveColorEnabled) {
-                                            onSelectGlowIntensity(level)
-                                        }
-                                    },
-                                    enabled = adaptiveColorEnabled,
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = if (active) activeAccent else Color(0xFF1E2028)
-                                ) {
-                                    Text(
-                                        text = label,
-                                        color = if (active) onActiveAccent else SettingsTextPrimary,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
-                                    )
+                                30 to "Soft",
+                                65 to "Bright",
+                                100 to "Ultra"
+                            ).forEach { (presetPct, label) ->
+                                val isActiveZone = when (presetPct) {
+                                    30 -> displayedGlowPercent in 1..35
+                                    65 -> displayedGlowPercent in 36..72
+                                    else -> displayedGlowPercent > 72
                                 }
+                                Text(
+                                    text = label,
+                                    color = if (isActiveZone) activeAccent else SettingsTextMuted.copy(alpha = 0.72f),
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isActiveZone) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable(enabled = adaptiveColorEnabled) {
+                                            sliderGlowValue = presetPct.toFloat()
+                                            onChangeGlowStrengthPercent(presetPct)
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
                             }
                         }
                     }
@@ -600,9 +727,8 @@ fun UltraSettingsScreen(
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = cardBg,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, cardBorder, RoundedCornerShape(18.dp))
+                    border = BorderStroke(1.dp, cardBorder),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
                         modifier = Modifier
@@ -631,14 +757,18 @@ fun UltraSettingsScreen(
                                 val active = gridColumns == cols
                                 Surface(
                                     onClick = { onSelectGridColumns(cols) },
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = if (active) activeAccent else Color(0xFF1E2028)
+                                    shape = CircleShape,
+                                    color = if (active) activeAccent else Color.White.copy(alpha = 0.06f),
+                                    border = BorderStroke(
+                                        width = 1.dp,
+                                        color = if (active) activeAccent else Color.White.copy(alpha = 0.14f)
+                                    )
                                 ) {
                                     Text(
                                         text = "$cols",
                                         color = if (active) onActiveAccent else SettingsTextPrimary,
                                         fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
+                                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
                                     )
                                 }
                             }
@@ -744,9 +874,7 @@ fun UltraSettingsScreen(
                     accentColor = activeAccent,
                     cardColor = cardBg,
                     borderColor = cardBorder,
-                    onClick = {
-                        openExternalUrl(context, GITHUB_REPO_URL)
-                    }
+                    onClick = { openExternalUrl(context, GITHUB_REPO_URL) }
                 )
             }
 
@@ -758,9 +886,7 @@ fun UltraSettingsScreen(
                     accentColor = activeAccent,
                     cardColor = cardBg,
                     borderColor = cardBorder,
-                    onClick = {
-                        openExternalUrl(context, GITHUB_ISSUES_URL)
-                    }
+                    onClick = { openExternalUrl(context, GITHUB_ISSUES_URL) }
                 )
             }
 
@@ -805,10 +931,149 @@ fun UltraSettingsScreen(
         }
     }
 
+    if (showExcludedDialog) {
+        val mergedFolders = remember(availableFolders, excludedFolders, storageRoot) {
+            val map = LinkedHashMap<String, String>()
+            (excludedFolders + availableFolders).forEach { raw ->
+                val display = formatDisplayFolderPath(raw, storageRoot)
+                val key = display.lowercase(Locale.ROOT)
+                if (key.isNotBlank() && !map.containsKey(key)) {
+                    map[key] = raw
+                }
+            }
+            map.entries
+                .sortedBy { it.key }
+                .map { it.value }
+        }
+
+        AlertDialog(
+            onDismissRequest = { showExcludedDialog = false },
+            containerColor = if (adaptiveColorEnabled) cardBg else Color(0xFF14151B),
+            title = {
+                Text(
+                    text = "Excluded folders",
+                    color = SettingsTextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Checked folders will be hidden from your entire library.",
+                        color = SettingsTextMuted,
+                        fontSize = 12.sp
+                    )
+
+                    if (mergedFolders.isEmpty()) {
+                        Text(
+                            text = "No folders detected yet. Tap 'Browse storage' to select a folder to hide.",
+                            color = SettingsTextMuted,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 280.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(mergedFolders, key = { "dlg_$it" }) { folderPath ->
+                                val displayPath = formatDisplayFolderPath(folderPath, storageRoot)
+                                val matchedExcluded = excludedFolders.firstOrNull {
+                                    formatDisplayFolderPath(it, storageRoot).equals(displayPath, ignoreCase = true)
+                                }
+                                val isExcluded = matchedExcluded != null
+                                val folderName = displayPath.substringAfterLast('/').ifBlank { displayPath }
+
+                                Surface(
+                                    onClick = {
+                                        if (matchedExcluded != null) {
+                                            onRemoveExcludedFolder(matchedExcluded)
+                                        } else {
+                                            onExcludeFolderPath(folderPath)
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isExcluded) {
+                                        activeAccent.copy(alpha = 0.14f)
+                                    } else {
+                                        Color.White.copy(alpha = 0.05f)
+                                    },
+                                    border = BorderStroke(
+                                        width = 1.dp,
+                                        color = if (isExcluded) {
+                                            activeAccent.copy(alpha = 0.55f)
+                                        } else {
+                                            Color.White.copy(alpha = 0.10f)
+                                        }
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Checkbox(
+                                            checked = isExcluded,
+                                            onCheckedChange = null,
+                                            colors = CheckboxDefaults.colors(
+                                                checkedColor = activeAccent,
+                                                checkmarkColor = onActiveAccent,
+                                                uncheckedColor = SettingsTextMuted
+                                            )
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = folderName,
+                                                color = SettingsTextPrimary,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = displayPath,
+                                                color = SettingsTextMuted,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.10f))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showExcludedDialog = false }) {
+                    Text("Done", color = activeAccent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showExcludedDialog = false
+                        onAddExcludedFolder()
+                    }
+                ) {
+                    Text("Browse storage", color = SettingsTextPrimary)
+                }
+            }
+        )
+    }
+
     updateInfo?.let { info ->
         AlertDialog(
             onDismissRequest = { updateInfo = null },
-            containerColor = cardBg,
+            containerColor = if (adaptiveColorEnabled) cardBg else Color(0xFF14151B),
             title = {
                 Text(
                     text = "Update available (${info.latestVersion})",
@@ -840,6 +1105,15 @@ fun UltraSettingsScreen(
             }
         )
     }
+}
+
+private fun formatDisplayFolderPath(rawPath: String, storageRootAbs: String): String {
+    val cleanRoot = storageRootAbs.replace('\\', '/').trimEnd('/')
+    var path = rawPath.trim().replace('\\', '/')
+    if (cleanRoot.isNotBlank() && path.startsWith(cleanRoot, ignoreCase = true)) {
+        path = path.substring(cleanRoot.length)
+    }
+    return path.trim('/').ifBlank { rawPath.trim() }
 }
 
 private suspend fun fetchLatestGithubRelease(currentVersion: String): UpdateInfo? = withContext(Dispatchers.IO) {
@@ -906,8 +1180,57 @@ private fun SettingsGroupLabel(text: String, accentColor: Color = SettingsCyan) 
         fontSize = 12.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = 1.2.sp,
-        modifier = Modifier.padding(start = 6.dp, top = 8.dp, bottom = 2.dp)
+        modifier = Modifier.padding(start = 6.dp, top = 10.dp, bottom = 2.dp)
     )
+}
+
+@Composable
+private fun SettingsFolderChipRow(
+    folderText: String,
+    cardColor: Color,
+    borderColor: Color,
+    actionText: String,
+    onAction: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = cardColor,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = folderText,
+                color = SettingsTextMuted,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 10.dp)
+            )
+            Surface(
+                onClick = onAction,
+                shape = CircleShape,
+                color = Color(0xFFFF5A5F).copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, Color(0xFFFF5A5F).copy(alpha = 0.42f))
+            ) {
+                Text(
+                    text = actionText,
+                    color = Color(0xFFFF7A7E),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -923,9 +1246,8 @@ private fun SettingsToggleCard(
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = cardColor,
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, borderColor, RoundedCornerShape(18.dp))
+        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
@@ -957,7 +1279,11 @@ private fun SettingsToggleCard(
                 onCheckedChange = onCheckedChange,
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = if (accentColor.luminance() > 0.48f) SettingsBlack else SettingsTextPrimary,
-                    checkedTrackColor = accentColor
+                    checkedTrackColor = accentColor,
+                    checkedBorderColor = accentColor,
+                    uncheckedThumbColor = Color(0xFFD8DAE2),
+                    uncheckedTrackColor = Color.White.copy(alpha = 0.10f),
+                    uncheckedBorderColor = Color.White.copy(alpha = 0.24f)
                 )
             )
         }
@@ -975,13 +1301,11 @@ private fun SettingsActionCard(
     onClick: () -> Unit
 ) {
     Surface(
+        onClick = onClick,
         shape = RoundedCornerShape(18.dp),
         color = cardColor,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .border(1.dp, borderColor, RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
+        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
