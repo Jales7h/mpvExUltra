@@ -42,7 +42,7 @@ import kotlinx.coroutines.delay
 fun GojoLoadingOverlay(
     modifier: Modifier = Modifier,
     accentColor: Color = Color(0xFF00E5FF),
-    durationMillis: Int = 8_000,
+    durationMillis: Int = 11_000,
     isLoading: Boolean = false,
     onFinished: () -> Unit = {}
 ) {
