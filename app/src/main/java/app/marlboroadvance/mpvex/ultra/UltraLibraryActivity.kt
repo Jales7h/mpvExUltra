@@ -55,6 +55,7 @@ import org.json.JSONObject
 import org.koin.android.ext.android.getKoin
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 import kotlin.random.Random
 
 private const val GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/Jalesh7Dh-dev/mpvExUltra/releases/latest"
@@ -123,12 +124,30 @@ class UltraLibraryActivity : ComponentActivity() {
             var adaptiveColorEnabled by remember { mutableStateOf(prefsStore.isAdaptiveColorEnabled()) }
             var accentThemeMode by remember { mutableStateOf(prefsStore.getAccentThemeMode()) }
             var glowIntensity by remember { mutableIntStateOf(prefsStore.getGlowIntensity()) }
+            var glowStrengthPercent by remember { mutableIntStateOf(prefsStore.getGlowStrengthPercent()) }
             var customFolders by remember { mutableStateOf(prefsStore.getCustomFolders()) }
+            var excludedFolders by remember { mutableStateOf(prefsStore.getExcludedFolders()) }
             var activeAccentColor by remember {
                 mutableStateOf(resolvePresetAccent(prefsStore.getAccentThemeMode()))
             }
             val heroSessionSeed = rememberSaveable { Random.nextLong() }
             var hasScannedOnce by remember { mutableStateOf(false) }
+
+            val availableFolders = remember(libraryState.movies, libraryState.series, libraryState.folders) {
+                buildSet {
+                    libraryState.movies.forEach {
+                        if (it.folderPath.isNotBlank()) add(it.folderPath.trim().trim('/'))
+                    }
+                    libraryState.series.forEach { group ->
+                        group.episodes.forEach {
+                            if (it.folderPath.isNotBlank()) add(it.folderPath.trim().trim('/'))
+                        }
+                    }
+                    libraryState.folders.forEach { group ->
+                        if (group.path.isNotBlank()) add(group.path.trim().trim('/'))
+                    }
+                }.sortedBy { it.lowercase(Locale.ROOT) }
+            }
 
             fun applyInstantWatchedState(uris: Set<String>, watched: Boolean) {
                 if (uris.isEmpty()) return
@@ -245,7 +264,6 @@ class UltraLibraryActivity : ComponentActivity() {
                     }.getOrDefault(emptyList())
                 }
 
-                // STEP 1: Instant UI load (MediaStore + cached TMDB posters only)
                 val fastScan = runCatching {
                     UltraLibraryScanner.scanLibrary(
                         context = applicationContext,
@@ -266,7 +284,6 @@ class UltraLibraryActivity : ComponentActivity() {
                     }
                 }
 
-                // STEP 2: Background heavy scan (deep folders + progressive parallel TMDB metadata)
                 if (!forceFullDeepScan) return
 
                 scope.launch(Dispatchers.IO) {
@@ -366,7 +383,6 @@ class UltraLibraryActivity : ComponentActivity() {
                 }
             }
 
-            // Auto-check GitHub releases every time the app is opened
             LaunchedEffect(Unit) {
                 scope.launch {
                     val info = checkLatestGithubRelease(BuildConfig.VERSION_NAME)
@@ -406,9 +422,12 @@ class UltraLibraryActivity : ComponentActivity() {
                         adaptiveColorEnabled = adaptiveColorEnabled,
                         accentThemeMode = accentThemeMode,
                         glowIntensity = glowIntensity,
+                        glowStrengthPercent = glowStrengthPercent,
                         adaptiveAccentColor = activeAccentColor,
                         hasStoragePermission = hasMediaReadPermission(),
                         customFolders = customFolders,
+                        excludedFolders = excludedFolders,
+                        availableFolders = availableFolders,
                         onBack = { showSettings = false },
                         onToggleHideShortClips = { enabled ->
                             hideShortClips = enabled
@@ -434,6 +453,12 @@ class UltraLibraryActivity : ComponentActivity() {
                         onSelectGlowIntensity = { level ->
                             glowIntensity = level
                             prefsStore.setGlowIntensity(level)
+                            glowStrengthPercent = prefsStore.getGlowStrengthPercent()
+                        },
+                        onChangeGlowStrengthPercent = { percent ->
+                            glowStrengthPercent = percent
+                            prefsStore.setGlowStrengthPercent(percent)
+                            glowIntensity = prefsStore.getGlowIntensity()
                         },
                         onAddCustomFolder = {
                             onFolderPickedCallback = { path ->
@@ -446,6 +471,33 @@ class UltraLibraryActivity : ComponentActivity() {
                         onRemoveCustomFolder = { path ->
                             prefsStore.removeCustomFolder(path)
                             customFolders = prefsStore.getCustomFolders()
+                            scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
+                        },
+                        onAddExcludedFolder = {
+                            onFolderPickedCallback = { path ->
+                                val rootPath = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
+                                if (path.trimEnd('/').equals(rootPath, ignoreCase = true)) {
+                                    Toast.makeText(
+                                        applicationContext,
+                                        "Cannot exclude entire internal storage",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                } else {
+                                    prefsStore.addExcludedFolder(path)
+                                    excludedFolders = prefsStore.getExcludedFolders()
+                                    scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
+                                }
+                            }
+                            folderPickerLauncher.launch(null)
+                        },
+                        onExcludeFolderPath = { path ->
+                            prefsStore.addExcludedFolder(path)
+                            excludedFolders = prefsStore.getExcludedFolders()
+                            scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
+                        },
+                        onRemoveExcludedFolder = { path ->
+                            prefsStore.removeExcludedFolder(path)
+                            excludedFolders = prefsStore.getExcludedFolders()
                             scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
                         },
                         onRescanLibrary = {
