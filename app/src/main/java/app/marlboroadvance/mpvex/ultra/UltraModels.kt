@@ -82,7 +82,9 @@ data class MediaItem(
     val seasonNumber: Int? = null,
     val episodeNumber: Int? = null,
     val tmdb: TmdbMeta? = null,
-    val progress: PlaybackProgress? = null
+    val progress: PlaybackProgress? = null,
+    val folderName: String = "",
+    val folderPath: String = ""
 )
 
 data class SeriesGroup(
@@ -94,10 +96,20 @@ data class SeriesGroup(
     val episodeCount: Int get() = episodes.size
 }
 
+data class FolderGroup(
+    val key: String,
+    val name: String,
+    val path: String,
+    val videos: List<MediaItem>
+) {
+    val videoCount: Int get() = videos.size
+}
+
 data class UltraLibraryState(
     val isLoading: Boolean = false,
     val movies: List<MediaItem> = emptyList(),
     val series: List<SeriesGroup> = emptyList(),
+    val folders: List<FolderGroup> = emptyList(),
     val continueWatching: List<MediaItem> = emptyList(),
     val watchlistKeys: Set<String> = emptySet(),
     val errorMessage: String? = null
