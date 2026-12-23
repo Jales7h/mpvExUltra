@@ -115,6 +115,7 @@ class UltraLibraryActivity : ComponentActivity() {
             var detailTarget by remember { mutableStateOf<UltraDetailTarget?>(null) }
             var showSettings by remember { mutableStateOf(false) }
             var selectedTab by remember { mutableIntStateOf(0) }
+            var hasStoragePermission by remember { mutableStateOf(hasMediaReadPermission()) }
             var permissionDenied by remember { mutableStateOf(false) }
             var availableUpdate by remember { mutableStateOf<AutoUpdateInfo?>(null) }
 
@@ -229,13 +230,16 @@ class UltraLibraryActivity : ComponentActivity() {
 
             suspend fun runScan(requestIfMissing: Boolean = true, forceFullDeepScan: Boolean = true) {
                 if (!hasMediaReadPermission()) {
+                    hasStoragePermission = false
                     if (requestIfMissing) {
                         libraryState = libraryState.copy(isLoading = true, errorMessage = null)
                         requestMediaPermissions { granted ->
                             if (granted) {
+                                hasStoragePermission = true
                                 permissionDenied = false
                                 scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
                             } else {
+                                hasStoragePermission = false
                                 permissionDenied = true
                                 libraryState = libraryState.copy(
                                     isLoading = false,
@@ -253,6 +257,7 @@ class UltraLibraryActivity : ComponentActivity() {
                     return
                 }
 
+                hasStoragePermission = true
                 permissionDenied = false
                 if (!hasScannedOnce) {
                     libraryState = libraryState.copy(isLoading = true, errorMessage = null)
@@ -396,8 +401,14 @@ class UltraLibraryActivity : ComponentActivity() {
 
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, event ->
-                    if (event == Lifecycle.Event.ON_RESUME && hasScannedOnce) {
-                        scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
+                    if (event == Lifecycle.Event.ON_RESUME) {
+                        val nowHasPerm = hasMediaReadPermission()
+                        val justGranted = !hasStoragePermission && nowHasPerm
+                        hasStoragePermission = nowHasPerm
+                        if (nowHasPerm && (hasScannedOnce || justGranted)) {
+                            permissionDenied = false
+                            scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
+                        }
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(observer)
@@ -424,7 +435,7 @@ class UltraLibraryActivity : ComponentActivity() {
                         glowIntensity = glowIntensity,
                         glowStrengthPercent = glowStrengthPercent,
                         adaptiveAccentColor = activeAccentColor,
-                        hasStoragePermission = hasMediaReadPermission(),
+                        hasStoragePermission = hasStoragePermission,
                         customFolders = customFolders,
                         excludedFolders = excludedFolders,
                         availableFolders = availableFolders,
@@ -572,6 +583,8 @@ class UltraLibraryActivity : ComponentActivity() {
                         accentThemeMode = accentThemeMode,
                         glowIntensity = glowIntensity,
                         glowStrengthPercent = glowStrengthPercent,
+                        hasStoragePermission = hasStoragePermission,
+                        permissionDenied = permissionDenied,
                         heroSessionSeed = heroSessionSeed,
                         initialAccentColor = activeAccentColor,
                         onAccentColorChanged = { activeAccentColor = it },
