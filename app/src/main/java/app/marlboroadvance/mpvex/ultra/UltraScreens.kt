@@ -105,7 +105,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.Coil
+import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.decode.VideoFrameDecoder
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.request.SuccessResult
@@ -1226,6 +1228,13 @@ private fun UltraFoldersTab(
     onVideoMenu: (MediaItem) -> Unit
 ) {
     val context = LocalContext.current
+    val videoImageLoader = remember(context) {
+        ImageLoader.Builder(context)
+            .components {
+                add(VideoFrameDecoder.Factory())
+            }
+            .build()
+    }
 
     if (activeFolder == null) {
         LazyColumn(
@@ -1369,10 +1378,13 @@ private fun UltraFoldersTab(
                         AsyncImage(
                             model = ImageRequest.Builder(context)
                                 .data(video.uriString)
+                                .diskCacheKey("thumb_${video.id}")
+                                .memoryCacheKey("thumb_${video.id}")
                                 .diskCachePolicy(CachePolicy.ENABLED)
                                 .memoryCachePolicy(CachePolicy.ENABLED)
                                 .crossfade(true)
                                 .build(),
+                            imageLoader = videoImageLoader,
                             contentDescription = video.fileName,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
