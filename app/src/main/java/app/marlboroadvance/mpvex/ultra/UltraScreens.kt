@@ -85,12 +85,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
@@ -543,19 +547,22 @@ fun UltraLibraryScreen(
         pageCount = { safeTabCount }
     )
 
-    LaunchedEffect(selectedTab) {
-        val target = selectedTab.coerceIn(0, safeTabCount - 1)
-        if (tabPagerState.currentPage != target) {
-            tabPagerState.animateScrollToPage(target)
+    // Sync pager -> parent only when page has fully settled (prevents mid-swipe fighting)
+    LaunchedEffect(tabPagerState.settledPage) {
+        val settled = tabPagerState.settledPage
+        if (selectedTab != settled) {
+            onSelectTab(settled)
+        }
+        if (settled != 3) {
+            selectedFolder = null
         }
     }
 
-    LaunchedEffect(tabPagerState.currentPage) {
-        if (selectedTab != tabPagerState.currentPage) {
-            onSelectTab(tabPagerState.currentPage)
-        }
-        if (tabPagerState.currentPage != 3) {
-            selectedFolder = null
+    // Sync external selectedTab changes -> pager (without fighting active scroll)
+    LaunchedEffect(selectedTab) {
+        val target = selectedTab.coerceIn(0, safeTabCount - 1)
+        if (!tabPagerState.isScrollInProgress && tabPagerState.settledPage != target) {
+            tabPagerState.scrollToPage(target)
         }
     }
 
@@ -719,7 +726,7 @@ fun UltraLibraryScreen(
                             1.0f to activePalette.bgBottom
                         )
                     )
-                    val motionShift = if (tabPagerState.currentPage == 0) pageOffset * 0.34f else 0f
+                    val motionShift = if (tabPagerState.settledPage == 0) pageOffset * 0.34f else 0f
                     val wave = sin(driftProgress * Math.PI).toFloat()
                     val orb1Center = Offset(
                         x = size.width * (0.18f + 0.62f * driftProgress + motionShift),
@@ -1061,12 +1068,11 @@ fun UltraLibraryScreen(
         }
 
         FloatingUltraBottomBar(
-            selectedTab = tabPagerState.currentPage,
+            selectedTab = tabPagerState.targetPage,
             palette = activePalette,
             accentColor = animatedAccent,
             glowEnabled = adaptiveColorEnabled,
             onSelectTab = { index ->
-                onSelectTab(index)
                 scope.launch {
                     tabPagerState.animateScrollToPage(index)
                 }
@@ -1500,50 +1506,53 @@ private fun DynamicHeroBanner(
             val entry = entries.getOrNull(page) ?: return@HorizontalPager
             Box(modifier = Modifier.fillMaxSize()) {
                 val backdropUrl = entry.backdropUrl
-                if (!backdropUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = buildCachedImageRequest(context, backdropUrl, crossfade = false),
-                        contentDescription = entry.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(palette.cardSurface)
-                    )
-                }
-
-                // Seamless blend gradient: avoids any hard horizontal seam between Hero Banner and content below
+                // True offscreen alpha mask fades the actual image pixels into the background glow (no hard seam)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                0.0f to (if (glowEnabled) palette.bgTop.copy(alpha = 0.36f) else UltraBlack.copy(alpha = 0.44f)),
-                                0.28f to Color.Transparent,
-                                0.56f to Color.Transparent,
-                                0.76f to (if (glowEnabled) palette.bgMid.copy(alpha = 0.42f) else UltraBlack.copy(alpha = 0.58f)),
-                                0.90f to (if (glowEnabled) palette.bgMid.copy(alpha = 0.80f) else UltraBlack.copy(alpha = 0.88f)),
-                                1.0f to (if (glowEnabled) Color.Transparent else UltraBlack)
-                            )
-                        )
-                )
-
-                if (glowEnabled) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    0.0f to accentColor.copy(alpha = heroTintAlpha * 0.36f),
-                                    0.42f to Color.Transparent,
-                                    0.78f to accentColor.copy(alpha = heroTintAlpha * 0.55f),
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0.0f to Color.Black,
+                                    0.58f to Color.Black,
+                                    0.82f to Color.Black.copy(alpha = 0.45f),
                                     1.0f to Color.Transparent
-                                )
+                                ),
+                                blendMode = BlendMode.DstIn
                             )
-                    )
+                        }
+                ) {
+                    if (!backdropUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = buildCachedImageRequest(context, backdropUrl, crossfade = false),
+                            contentDescription = entry.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(palette.cardSurface)
+                        )
+                    }
+
+                    if (glowEnabled) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        0.0f to accentColor.copy(alpha = heroTintAlpha * 0.36f),
+                                        0.42f to Color.Transparent,
+                                        0.78f to accentColor.copy(alpha = heroTintAlpha * 0.55f),
+                                        1.0f to Color.Transparent
+                                    )
+                                )
+                        )
+                    }
                 }
 
                 Column(
