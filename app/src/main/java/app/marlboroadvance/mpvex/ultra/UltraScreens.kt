@@ -819,7 +819,7 @@ fun UltraLibraryScreen(
                 GojoLoadingOverlay(
                     modifier = Modifier.fillMaxSize(),
                     accentColor = animatedAccent,
-                    durationMillis = 8_000,
+                    durationMillis = 11_000,
                     isLoading = state.isLoading,
                     onFinished = {
                         introPrefs.edit().putBoolean("gojo_intro_shown", true).apply()
