@@ -74,13 +74,17 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
@@ -465,73 +469,78 @@ fun UltraDetailScreen(
                         .height(355.dp)
                         .clipToBounds()
                 ) {
-                    if (!heroImageLoaded && !cardPosterUrl.isNullOrBlank() && activeHeroUrl != cardPosterUrl) {
-                        AsyncImage(
-                            model = buildCachedImageRequest(context, cardPosterUrl, crossfade = false),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .scale(1.10f)
-                                .alpha(0.68f)
-                                .then(
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                        Modifier.blur(20.dp)
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                        )
-                    }
-
-                    if (!activeHeroUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = buildCachedImageRequest(context, activeHeroUrl, crossfade = true),
-                            contentDescription = baseTitle,
-                            contentScale = ContentScale.Crop,
-                            onSuccess = { heroImageLoaded = true },
-                            onError = {
-                                if (heroCandidateIndex < heroCandidates.lastIndex) {
-                                    heroCandidateIndex++
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(activePalette.cardSurface)
-                        )
-                    }
-
+                    // Seamless offscreen alpha mask fades image pixels into the page background
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    0.0f to if (adaptiveColorEnabled) activePalette.bgTop.copy(alpha = 0.44f) else AmoledBlack.copy(alpha = 0.45f),
-                                    0.30f to Color.Transparent,
-                                    0.68f to if (adaptiveColorEnabled) activePalette.bgTop.copy(alpha = 0.72f) else AmoledBlack.copy(alpha = 0.80f),
-                                    0.90f to if (adaptiveColorEnabled) activePalette.bgTop.copy(alpha = 0.94f) else AmoledBlack.copy(alpha = 0.96f),
-                                    1.0f to if (adaptiveColorEnabled) activePalette.bgTop else AmoledBlack
-                                )
-                            )
-                    )
-
-                    if (adaptiveColorEnabled) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        0.0f to animatedAccent.copy(alpha = heroTintAlpha * 0.40f),
-                                        0.40f to Color.Transparent,
-                                        0.76f to animatedAccent.copy(alpha = heroTintAlpha * 0.85f),
+                            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                            .drawWithContent {
+                                drawContent()
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        0.0f to Color.Black,
+                                        0.56f to Color.Black,
+                                        0.82f to Color.Black.copy(alpha = 0.42f),
                                         1.0f to Color.Transparent
-                                    )
+                                    ),
+                                    blendMode = BlendMode.DstIn
                                 )
-                        )
+                            }
+                    ) {
+                        if (!heroImageLoaded && !cardPosterUrl.isNullOrBlank() && activeHeroUrl != cardPosterUrl) {
+                            AsyncImage(
+                                model = buildCachedImageRequest(context, cardPosterUrl, crossfade = false),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .scale(1.10f)
+                                    .alpha(0.68f)
+                                    .then(
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                            Modifier.blur(20.dp)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                            )
+                        }
+
+                        if (!activeHeroUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = buildCachedImageRequest(context, activeHeroUrl, crossfade = true),
+                                contentDescription = baseTitle,
+                                contentScale = ContentScale.Crop,
+                                onSuccess = { heroImageLoaded = true },
+                                onError = {
+                                    if (heroCandidateIndex < heroCandidates.lastIndex) {
+                                        heroCandidateIndex++
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(activePalette.cardSurface)
+                            )
+                        }
+
+                        if (adaptiveColorEnabled) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            0.0f to animatedAccent.copy(alpha = heroTintAlpha * 0.36f),
+                                            0.42f to Color.Transparent,
+                                            0.78f to animatedAccent.copy(alpha = heroTintAlpha * 0.55f),
+                                            1.0f to Color.Transparent
+                                        )
+                                    )
+                            )
+                        }
                     }
 
                     Column(
