@@ -1,9 +1,6 @@
 package app.marlboroadvance.mpvex.ultra
 
 import android.os.Build
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,8 +15,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,7 +42,7 @@ import kotlinx.coroutines.delay
 fun GojoLoadingOverlay(
     modifier: Modifier = Modifier,
     accentColor: Color = Color(0xFF00E5FF),
-    durationMillis: Int = 10_000,
+    durationMillis: Int = 8_000,
     isLoading: Boolean = false,
     onFinished: () -> Unit = {}
 ) {
@@ -58,35 +59,40 @@ fun GojoLoadingOverlay(
             .build()
     }
 
-    val currentIsLoading by rememberUpdatedState(isLoading)
+    var gifReady by remember { mutableStateOf(false) }
+    var progressValue by remember { mutableFloatStateOf(0f) }
     val currentOnFinished by rememberUpdatedState(onFinished)
 
-    val progress = remember { Animatable(0f) }
+    // Safety fallback: agar decoder callback delay ho to 600ms baad timer start ho jaye
     LaunchedEffect(Unit) {
-        val safeDuration = durationMillis.coerceAtLeast(1_000)
-        progress.animateTo(
-            targetValue = 0.99f,
-            animationSpec = tween(
-                durationMillis = (safeDuration - 100).coerceAtLeast(100),
-                easing = LinearEasing
-            )
-        )
-        // Agar background scan abhi chal raha ho to 99% par rukkar wait karega
-        while (currentIsLoading) {
-            delay(50L)
+        delay(600L)
+        if (!gifReady) {
+            gifReady = true
         }
-        progress.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(
-                durationMillis = 100,
-                easing = LinearEasing
-            )
-        )
-        // 100% hit hote hi turant overlay close hoga (GIF extra dance nahi karega)
+    }
+
+    // GIF load hote hi exact 8 sec (frame-accurate monotonic timer) chalega
+    LaunchedEffect(gifReady, durationMillis) {
+        if (!gifReady) return@LaunchedEffect
+        val totalNanos = durationMillis.coerceAtLeast(1_000).toLong() * 1_000_000L
+        val startNanos = withFrameNanos { frameTime -> frameTime }
+        progressValue = 0f
+
+        while (true) {
+            val nowNanos = withFrameNanos { frameTime -> frameTime }
+            val elapsed = (nowNanos - startNanos).coerceAtLeast(0L)
+            val fraction = (elapsed.toDouble() / totalNanos.toDouble()).toFloat().coerceIn(0f, 1f)
+            progressValue = fraction
+            if (elapsed >= totalNanos) break
+        }
+
+        progressValue = 1f
+        // Ek frame wait taaki user 100% dekhe aur usi waqt GIF + overlay dono band ho jayein
+        withFrameNanos { frameTime -> frameTime }
         currentOnFinished()
     }
 
-    val percent = (progress.value * 100f).toInt().coerceIn(0, 100)
+    val percent = (progressValue * 100f).toInt().coerceIn(0, 100)
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -104,6 +110,8 @@ fun GojoLoadingOverlay(
                 imageLoader = gifImageLoader,
                 contentDescription = "Loading library",
                 contentScale = ContentScale.Fit,
+                onSuccess = { gifReady = true },
+                onError = { gifReady = true },
                 modifier = Modifier.size(200.dp)
             )
 
@@ -120,7 +128,7 @@ fun GojoLoadingOverlay(
             Spacer(modifier = Modifier.height(10.dp))
 
             LinearProgressIndicator(
-                progress = { progress.value },
+                progress = { progressValue },
                 color = accentColor,
                 trackColor = Color.White.copy(alpha = 0.16f),
                 modifier = Modifier
