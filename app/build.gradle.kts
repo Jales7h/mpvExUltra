@@ -19,8 +19,8 @@ android {
     applicationIdSuffix = ".ultra"
     minSdk = 26
     targetSdk = 36
-    versionCode = 141
-    versionName = "1.4.1"
+    versionCode = 142
+    versionName = "1.4.2"
 
     vectorDrawables {
       useSupportLibrary = true
