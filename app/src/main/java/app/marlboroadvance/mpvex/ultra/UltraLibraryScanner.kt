@@ -254,18 +254,32 @@ object UltraLibraryScanner {
             val overrides = prefsStore.getAllManualOverrides()
             val localProgressMap = prefsStore.getAllProgress()
             val customFolders = prefsStore.getCustomFolders()
+            val storageRootAbs = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
+            val normalizedExcluded = prefsStore.getExcludedFolders()
+                .map { normalizeFolderPath(it, storageRootAbs) }
+                .filter { it.isNotBlank() }
+                .toSet()
             val mpvStateMap = mpvPlaybackStates.associateBy { it.mediaTitle }
             val cachedTmdb = loadTmdbCache(context)
 
             val mediaStoreScanned = queryMediaStore(context)
-            val rawScanned = if (deepScan) {
+            val combinedScanned = if (deepScan) {
                 val deepScanned = queryDeepFilesystem(
                     customFolders = customFolders,
+                    excludedFolders = normalizedExcluded,
                     existingPaths = mediaStoreScanned.mapNotNull { it.stablePath?.lowercase(Locale.ROOT) }.toHashSet()
                 )
                 mediaStoreScanned + deepScanned
             } else {
                 mediaStoreScanned
+            }
+
+            val rawScanned = if (normalizedExcluded.isEmpty()) {
+                combinedScanned
+            } else {
+                combinedScanned.filterNot { scanned ->
+                    isUserExcluded(scanned, normalizedExcluded, storageRootAbs)
+                }
             }
 
             if (rawScanned.isEmpty()) {
@@ -362,7 +376,6 @@ object UltraLibraryScanner {
         val matchedSeriesKeys = series.map { it.key }.toHashSet()
         val matchedEpisodeIds = series.flatMap { it.episodes }.map { it.id }.toHashSet()
 
-        // Option A: File-level filter — Folders tab only shows videos NOT matched as a Movie or Series episode
         val unmatchedVideos = items.filter { item ->
             item.id !in matchedMovieIds && item.id !in matchedEpisodeIds
         }
@@ -406,6 +419,7 @@ object UltraLibraryScanner {
 
     private fun queryDeepFilesystem(
         customFolders: List<String>,
+        excludedFolders: Set<String>,
         existingPaths: HashSet<String>
     ): List<ScannedRawItem> {
         val storageRoot = Environment.getExternalStorageDirectory()
@@ -436,7 +450,12 @@ object UltraLibraryScanner {
                     .onEnter { dir ->
                         val name = dir.name
                         val absLower = dir.absolutePath.lowercase(Locale.ROOT)
+                        val dirRel = normalizeFolderPath(dir.absolutePath, rootAbs)
+                        val isUserDirExcluded = dirRel.isNotBlank() && excludedFolders.any { ex ->
+                            dirRel == ex || dirRel.startsWith("$ex/")
+                        }
                         when {
+                            isUserDirExcluded -> false
                             name.startsWith(".") -> false
                             absLower.contains("/android/data") || absLower.contains("/android/obb") -> false
                             File(dir, ".nomedia").exists() && !isCustomRoot -> false
@@ -474,6 +493,32 @@ object UltraLibraryScanner {
         return items
     }
 
+    private fun normalizeFolderPath(rawPath: String, storageRootAbs: String): String {
+        val cleanRoot = storageRootAbs.replace('\\', '/').trimEnd('/').lowercase(Locale.ROOT)
+        var normalized = rawPath.trim().replace('\\', '/').lowercase(Locale.ROOT)
+        if (cleanRoot.isNotBlank() && normalized.startsWith(cleanRoot)) {
+            normalized = normalized.removePrefix(cleanRoot)
+        }
+        return normalized.trim('/').replace(Regex("/+"), "/")
+    }
+
+    private fun isUserExcluded(
+        scanned: ScannedRawItem,
+        excludedFolders: Set<String>,
+        storageRootAbs: String
+    ): Boolean {
+        val relCandidate = normalizeFolderPath(scanned.item.folderPath, storageRootAbs)
+        val stableParentCandidate = scanned.stablePath
+            ?.substringBeforeLast('/', "")
+            ?.let { normalizeFolderPath(it, storageRootAbs) }
+            .orEmpty()
+
+        return excludedFolders.any { ex ->
+            (relCandidate.isNotBlank() && (relCandidate == ex || relCandidate.startsWith("$ex/"))) ||
+                (stableParentCandidate.isNotBlank() && (stableParentCandidate == ex || stableParentCandidate.startsWith("$ex/")))
+        }
+    }
+
     private fun buildRawItem(
         id: String,
         uriString: String,
@@ -493,7 +538,7 @@ object UltraLibraryScanner {
             (it.groupValues[1].ifEmpty { it.groupValues[3] }).toIntOrNull()
         }
         val episode = when {
-            seMatch != null -> (seMatch.groupValues[2].ifEmpty { seMatch.groupValues[4] }).toIntOrNull()
+            seMatch != null -> (seMatch.groupValues[2].ifEmpty { it.groupValues[4] }).toIntOrNull()
             epMatch != null -> epMatch.groupValues[1].toIntOrNull()
             else -> null
         }
