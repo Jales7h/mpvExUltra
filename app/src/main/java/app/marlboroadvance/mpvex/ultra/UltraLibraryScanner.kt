@@ -89,7 +89,7 @@ object UltraLibraryScanner {
             .trim()
         if (cleaned.isBlank()) return ""
         return cleaned.split(" ")
-            .filter { it.isNotBlank() }
+            .filter { token -> token.isNotBlank() }
             .joinToString(" ") { token ->
                 if (yearRegex.matches(token)) {
                     token
@@ -111,7 +111,7 @@ object UltraLibraryScanner {
             base
         }
 
-        val words = upToYear.split(" ").filter { it.isNotBlank() }
+        val words = upToYear.split(" ").filter { word -> word.isNotBlank() }
         val trimmedWords = if (yearMatch == null && words.size > 4) {
             words.take(4)
         } else {
@@ -132,7 +132,7 @@ object UltraLibraryScanner {
                 null,
                 null
             )?.use { c ->
-                if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null
+                if (c.moveToFirst()) c.getString(0)?.takeIf { value -> value.isNotBlank() } else null
             }
         }.getOrNull()
     }
@@ -140,7 +140,8 @@ object UltraLibraryScanner {
     fun buildShareUri(context: Context, item: MediaItem): Uri {
         val uri = Uri.parse(item.uriString)
         if (uri.scheme == "file") {
-            val file = uri.path?.let { File(it) }
+            val path = uri.path
+            val file = if (path != null) File(path) else null
             if (file != null && file.exists()) {
                 return runCatching {
                     FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
@@ -167,7 +168,7 @@ object UltraLibraryScanner {
 
         val uri = Uri.parse(item.uriString)
         val realPath = resolveRealPath(context, item.uriString)
-        if (!realPath.isNullOrBlank()) {
+        if (realPath != null && realPath.isNotBlank()) {
             val oldFile = File(realPath)
             val parent = oldFile.parentFile
             if (oldFile.exists() && parent != null) {
@@ -210,7 +211,7 @@ object UltraLibraryScanner {
         var deleted = false
 
         val realPath = resolveRealPath(context, item.uriString)
-        if (!realPath.isNullOrBlank()) {
+        if (realPath != null && realPath.isNotBlank()) {
             val file = File(realPath)
             if (file.exists()) {
                 deleted = runCatching { file.delete() }.getOrDefault(false)
@@ -256,18 +257,21 @@ object UltraLibraryScanner {
             val customFolders = prefsStore.getCustomFolders()
             val storageRootAbs = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
             val normalizedExcluded = prefsStore.getExcludedFolders()
-                .map { normalizeFolderPath(it, storageRootAbs) }
-                .filter { it.isNotBlank() }
+                .map { path -> normalizeFolderPath(path, storageRootAbs) }
+                .filter { path -> path.isNotBlank() }
                 .toSet()
-            val mpvStateMap = mpvPlaybackStates.associateBy { it.mediaTitle }
+            val mpvStateMap = mpvPlaybackStates.associateBy { state -> state.mediaTitle }
             val cachedTmdb = loadTmdbCache(context)
 
             val mediaStoreScanned = queryMediaStore(context)
             val combinedScanned = if (deepScan) {
+                val existingPaths = mediaStoreScanned
+                    .mapNotNull { scanned -> scanned.stablePath?.lowercase(Locale.ROOT) }
+                    .toHashSet()
                 val deepScanned = queryDeepFilesystem(
                     customFolders = customFolders,
                     excludedFolders = normalizedExcluded,
-                    existingPaths = mediaStoreScanned.mapNotNull { it.stablePath?.lowercase(Locale.ROOT) }.toHashSet()
+                    existingPaths = existingPaths
                 )
                 mediaStoreScanned + deepScanned
             } else {
@@ -367,14 +371,14 @@ object UltraLibraryScanner {
                     (!hideNonMediaClips || !isNonMediaClip(item)) &&
                     (!strictMetaFilter || item.tmdb != null)
             }
-            .sortedBy { (it.tmdb?.title ?: it.displayTitle).lowercase(Locale.ROOT) }
+            .sortedBy { item -> (item.tmdb?.title ?: item.displayTitle).lowercase(Locale.ROOT) }
 
         val series = buildSeriesGroups(items, overrides)
             .filter { group -> !strictMetaFilter || group.tmdb != null }
 
-        val matchedMovieIds = movies.map { it.id }.toHashSet()
-        val matchedSeriesKeys = series.map { it.key }.toHashSet()
-        val matchedEpisodeIds = series.flatMap { it.episodes }.map { it.id }.toHashSet()
+        val matchedMovieIds = movies.map { item -> item.id }.toHashSet()
+        val matchedSeriesKeys = series.map { group -> group.key }.toHashSet()
+        val matchedEpisodeIds = series.flatMap { group -> group.episodes }.map { ep -> ep.id }.toHashSet()
 
         val unmatchedVideos = items.filter { item ->
             item.id !in matchedMovieIds && item.id !in matchedEpisodeIds
@@ -393,10 +397,10 @@ object UltraLibraryScanner {
                     key = key,
                     name = displayName,
                     path = displayPath,
-                    videos = list.sortedBy { it.fileName.lowercase(Locale.ROOT) }
+                    videos = list.sortedBy { video -> video.fileName.lowercase(Locale.ROOT) }
                 )
             }
-            .sortedBy { it.name.lowercase(Locale.ROOT) }
+            .sortedBy { group -> group.name.lowercase(Locale.ROOT) }
 
         val continueWatching = items
             .filter { item ->
@@ -404,7 +408,7 @@ object UltraLibraryScanner {
                     item.progress?.isInProgress == true &&
                     (!strictMetaFilter || item.tmdb != null || item.seriesKey in matchedSeriesKeys)
             }
-            .sortedByDescending { it.progress?.lastPlayedEpochMs ?: 0L }
+            .sortedByDescending { item -> item.progress?.lastPlayedEpochMs ?: 0L }
 
         return UltraLibraryState(
             isLoading = false,
@@ -443,7 +447,9 @@ object UltraLibraryScanner {
         val rootAbs = storageRoot.absolutePath.trimEnd('/')
 
         for (root in roots) {
-            val isCustomRoot = customFolders.any { root.absolutePath.startsWith(it, ignoreCase = true) }
+            val isCustomRoot = customFolders.any { folderPath ->
+                root.absolutePath.startsWith(folderPath, ignoreCase = true)
+            }
             runCatching {
                 root.walkTopDown()
                     .maxDepth(8)
@@ -508,10 +514,12 @@ object UltraLibraryScanner {
         storageRootAbs: String
     ): Boolean {
         val relCandidate = normalizeFolderPath(scanned.item.folderPath, storageRootAbs)
-        val stableParentCandidate = scanned.stablePath
-            ?.substringBeforeLast('/', "")
-            ?.let { normalizeFolderPath(it, storageRootAbs) }
-            .orEmpty()
+        val rawStable = scanned.stablePath
+        val stableParentCandidate = if (rawStable != null && rawStable.isNotBlank()) {
+            normalizeFolderPath(rawStable.substringBeforeLast('/', ""), storageRootAbs)
+        } else {
+            ""
+        }
 
         return excludedFolders.any { ex ->
             (relCandidate.isNotBlank() && (relCandidate == ex || relCandidate.startsWith("$ex/"))) ||
@@ -534,11 +542,13 @@ object UltraLibraryScanner {
         val seMatch = seasonEpisodeRegex.find(fileName)
         val epMatch = if (seMatch == null) episodeOnlyRegex.find(fileName) else null
 
-        val season = seMatch?.let {
-            (it.groupValues[1].ifEmpty { it.groupValues[3] }).toIntOrNull()
+        val season = if (seMatch != null) {
+            (seMatch.groupValues[1].ifEmpty { seMatch.groupValues[3] }).toIntOrNull()
+        } else {
+            null
         }
         val episode = when {
-            seMatch != null -> (seMatch.groupValues[2].ifEmpty { it.groupValues[4] }).toIntOrNull()
+            seMatch != null -> (seMatch.groupValues[2].ifEmpty { seMatch.groupValues[4] }).toIntOrNull()
             epMatch != null -> epMatch.groupValues[1].toIntOrNull()
             else -> null
         }
@@ -557,9 +567,11 @@ object UltraLibraryScanner {
         val title = cleanTitle(fileName).ifBlank { fileName.substringBeforeLast('.', fileName) }
 
         val seriesKey = if (isSeries && !isExcludedFolder) {
-            val base = folderName?.let { cleanTitle(it) }
-                ?.takeIf { it.isNotBlank() }
-                ?: title
+            val base = if (folderName != null) {
+                cleanTitle(folderName).takeIf { cleaned -> cleaned.isNotBlank() } ?: title
+            } else {
+                title
+            }
             base.lowercase(Locale.ROOT)
                 .replace(Regex("""[^a-z0-9]+"""), "_")
                 .trim('_')
@@ -593,10 +605,12 @@ object UltraLibraryScanner {
         localProgress: PlaybackProgress?,
         mpvStateMap: Map<String, PlaybackStateEntity>
     ): PlaybackProgress? {
-        val identifier = stablePath?.takeIf { it.isNotBlank() }?.let { path ->
-            runCatching { MediaIdentifier.forLocalPath(path) }.getOrNull()
+        val identifier = if (stablePath != null && stablePath.isNotBlank()) {
+            runCatching { MediaIdentifier.forLocalPath(stablePath) }.getOrNull()
+        } else {
+            null
         }
-        val mpvState = (identifier?.let { mpvStateMap[it] })
+        val mpvState = (if (identifier != null) mpvStateMap[identifier] else null)
             ?: mpvStateMap[item.fileName]
             ?: mpvStateMap[item.displayTitle]
 
@@ -604,8 +618,8 @@ object UltraLibraryScanner {
 
         val mpvPosMs = mpvState.lastPosition.coerceAtLeast(0).toLong() * 1000L
         val mpvTotalSec = (mpvState.lastPosition + mpvState.timeRemaining).coerceAtLeast(0)
-        val durationMs = (mpvTotalSec.toLong() * 1000L).takeIf { it > 0L }
-            ?: item.durationMs.takeIf { it > 0L }
+        val durationMs = (mpvTotalSec.toLong() * 1000L).takeIf { value -> value > 0L }
+            ?: item.durationMs.takeIf { value -> value > 0L }
             ?: localProgress?.durationMs
             ?: 0L
 
@@ -624,14 +638,15 @@ object UltraLibraryScanner {
             positionMs = if (completed && durationMs > 0L) durationMs else mpvPosMs,
             durationMs = durationMs,
             completed = completed,
-            lastPlayedEpochMs = localProgress?.lastPlayedEpochMs?.takeIf { it > 0L }
+            lastPlayedEpochMs = localProgress?.lastPlayedEpochMs?.takeIf { ts -> ts > 0L }
                 ?: System.currentTimeMillis()
         )
     }
 
     private fun buildCacheKey(item: MediaItem): String {
-        val query = if (item.kind == MediaKind.SERIES_EPISODE && !item.seriesKey.isNullOrBlank()) {
-            buildSearchQuery(item.seriesKey.replace('_', ' '))
+        val sKey = item.seriesKey
+        val query = if (item.kind == MediaKind.SERIES_EPISODE && sKey != null && sKey.isNotBlank()) {
+            buildSearchQuery(sKey.replace('_', ' '))
         } else {
             buildSearchQuery(item.displayTitle)
         }
@@ -640,10 +655,10 @@ object UltraLibraryScanner {
     }
 
     private fun findOverride(item: MediaItem, overrides: Map<String, TmdbMeta>): TmdbMeta? {
-        overrides["movie:${item.uriString}"]?.let { return it }
+        overrides["movie:${item.uriString}"]?.let { overrideMeta -> return overrideMeta }
         val sKey = item.seriesKey
-        if (!sKey.isNullOrBlank()) {
-            overrides["tv:$sKey"]?.let { return it }
+        if (sKey != null && sKey.isNotBlank()) {
+            overrides["tv:$sKey"]?.let { overrideMeta -> return overrideMeta }
         }
         return null
     }
@@ -697,13 +712,13 @@ object UltraLibraryScanner {
                 val relativePath = cursor.getString(pathCol).orEmpty()
                 val dataPath = if (dataCol != -1) cursor.getString(dataCol) else null
 
-                val stablePath = dataPath?.takeIf { it.isNotBlank() } ?: run {
-                    if (relativePath.isNotBlank()) {
-                        val rel = "$relativePath$fileName".trimStart('/')
-                        "$storageRoot/$rel"
-                    } else {
-                        null
-                    }
+                val stablePath = if (dataPath != null && dataPath.isNotBlank()) {
+                    dataPath
+                } else if (relativePath.isNotBlank()) {
+                    val rel = "$relativePath$fileName".trimStart('/')
+                    "$storageRoot/$rel"
+                } else {
+                    null
                 }
 
                 val contentUri = ContentUris.withAppendedId(collection, id)
@@ -735,8 +750,9 @@ object UltraLibraryScanner {
             if (item.kind == MediaKind.OTHER) continue
             if (item.tmdb?.isManualOverride == true) continue
 
-            val query = if (item.kind == MediaKind.SERIES_EPISODE && !item.seriesKey.isNullOrBlank()) {
-                buildSearchQuery(item.seriesKey.replace('_', ' '))
+            val sKey = item.seriesKey
+            val query = if (item.kind == MediaKind.SERIES_EPISODE && sKey != null && sKey.isNotBlank()) {
+                buildSearchQuery(sKey.replace('_', ' '))
             } else {
                 buildSearchQuery(item.displayTitle)
             }
@@ -855,11 +871,11 @@ object UltraLibraryScanner {
                 map[k] = TmdbMeta(
                     id = id,
                     title = obj.optString("title", ""),
-                    posterPath = obj.optString("posterPath").takeIf { it.isNotBlank() && it != "null" },
-                    backdropPath = obj.optString("backdropPath").takeIf { it.isNotBlank() && it != "null" },
-                    overview = obj.optString("overview").takeIf { it.isNotBlank() && it != "null" },
-                    voteAverage = ratingRaw.takeIf { !it.isNaN() && it > 0.0 },
-                    year = obj.optString("year").takeIf { it.isNotBlank() && it != "null" },
+                    posterPath = obj.optString("posterPath").takeIf { value -> value.isNotBlank() && value != "null" },
+                    backdropPath = obj.optString("backdropPath").takeIf { value -> value.isNotBlank() && value != "null" },
+                    overview = obj.optString("overview").takeIf { value -> value.isNotBlank() && value != "null" },
+                    voteAverage = ratingRaw.takeIf { value -> !value.isNaN() && value > 0.0 },
+                    year = obj.optString("year").takeIf { value -> value.isNotBlank() && value != "null" },
                     isManualOverride = false
                 )
             }
@@ -892,20 +908,20 @@ object UltraLibraryScanner {
         overrides: Map<String, TmdbMeta>
     ): List<SeriesGroup> {
         return items
-            .filter { it.kind == MediaKind.SERIES_EPISODE && !it.seriesKey.isNullOrBlank() }
-            .groupBy { it.seriesKey!! }
+            .filter { item -> item.kind == MediaKind.SERIES_EPISODE && !item.seriesKey.isNullOrBlank() }
+            .groupBy { item -> item.seriesKey!! }
             .map { (key, episodes) ->
                 val sorted = episodes.sortedWith(
-                    compareBy<MediaItem> { it.seasonNumber ?: Int.MAX_VALUE }
-                        .thenBy { it.episodeNumber ?: Int.MAX_VALUE }
-                        .thenBy { it.displayTitle }
+                    compareBy<MediaItem> { ep -> ep.seasonNumber ?: Int.MAX_VALUE }
+                        .thenBy { ep -> ep.episodeNumber ?: Int.MAX_VALUE }
+                        .thenBy { ep -> ep.displayTitle }
                 )
                 val overrideMeta = overrides["tv:$key"]
-                val meta = overrideMeta ?: sorted.firstNotNullOfOrNull { it.tmdb }
+                val meta = overrideMeta ?: sorted.firstNotNullOfOrNull { ep -> ep.tmdb }
                 val title = meta?.title
                     ?: key.replace('_', ' ')
                         .split(" ")
-                        .filter { it.isNotBlank() }
+                        .filter { token -> token.isNotBlank() }
                         .joinToString(" ") { token ->
                             token.lowercase(Locale.ROOT)
                                 .replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString() }
@@ -924,13 +940,13 @@ object UltraLibraryScanner {
                     tmdb = meta
                 )
             }
-            .sortedBy { it.title.lowercase(Locale.ROOT) }
+            .sortedBy { group -> group.title.lowercase(Locale.ROOT) }
     }
 
     private fun extractMeaningfulFolder(relativePath: String): String? {
         val parts = relativePath.split('/')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() && it.lowercase(Locale.ROOT) !in genericFolders }
+            .map { part -> part.trim() }
+            .filter { part -> part.isNotEmpty() && part.lowercase(Locale.ROOT) !in genericFolders }
         return parts.lastOrNull()
     }
 }
