@@ -16,6 +16,15 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -25,20 +34,37 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.marlboroadvance.mpvex.BuildConfig
 import app.marlboroadvance.mpvex.MainActivity
 import app.marlboroadvance.mpvex.database.dao.PlaybackStateDao
 import app.marlboroadvance.mpvex.ui.player.PlayerActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import org.koin.android.ext.android.getKoin
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlin.random.Random
+
+private const val GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/Jalesh7Dh-dev/mpvExUltra/releases/latest"
+private const val GITHUB_REPO_FALLBACK_URL = "https://github.com/Jalesh7Dh-dev/mpvExUltra"
+
+private data class AutoUpdateInfo(
+    val latestVersion: String,
+    val releaseUrl: String,
+    val releaseNotes: String
+)
 
 class UltraLibraryActivity : ComponentActivity() {
 
@@ -89,6 +115,7 @@ class UltraLibraryActivity : ComponentActivity() {
             var showSettings by remember { mutableStateOf(false) }
             var selectedTab by remember { mutableIntStateOf(0) }
             var permissionDenied by remember { mutableStateOf(false) }
+            var availableUpdate by remember { mutableStateOf<AutoUpdateInfo?>(null) }
 
             var hideShortClips by remember { mutableStateOf(prefsStore.isHideNonMediaClips()) }
             var showRatings by remember { mutableStateOf(prefsStore.isShowRatings()) }
@@ -339,7 +366,15 @@ class UltraLibraryActivity : ComponentActivity() {
                 }
             }
 
+            // Auto-check GitHub releases every time the app is opened
             LaunchedEffect(Unit) {
+                scope.launch {
+                    val info = checkLatestGithubRelease(BuildConfig.VERSION_NAME)
+                    val ignored = prefsStore.getIgnoredUpdateVersion()
+                    if (info != null && !info.latestVersion.equals(ignored, ignoreCase = true)) {
+                        availableUpdate = info
+                    }
+                }
                 runScan(requestIfMissing = true, forceFullDeepScan = true)
             }
 
@@ -515,7 +550,124 @@ class UltraLibraryActivity : ComponentActivity() {
                     )
                 }
             }
+
+            availableUpdate?.let { info ->
+                AlertDialog(
+                    onDismissRequest = { availableUpdate = null },
+                    containerColor = Color(0xFF14151B),
+                    title = {
+                        Text(
+                            text = "Update available (${info.latestVersion})",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    text = {
+                        Column {
+                            Text(
+                                text = info.releaseNotes.ifBlank {
+                                    "A new version of mpvExUltra is available on GitHub."
+                                },
+                                color = Color(0xFFC8CAD4),
+                                fontSize = 13.sp
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Start
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        prefsStore.setIgnoredUpdateVersion(info.latestVersion)
+                                        availableUpdate = null
+                                    }
+                                ) {
+                                    Text(
+                                        text = "Don't show again",
+                                        color = Color(0xFFFF7A7A),
+                                        fontSize = 13.sp
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                availableUpdate = null
+                                runCatching {
+                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.releaseUrl)))
+                                }
+                            }
+                        ) {
+                            Text(
+                                text = "Download",
+                                color = activeAccentColor,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { availableUpdate = null }) {
+                            Text(
+                                text = "Deny",
+                                color = Color(0xFFC8CAD4)
+                            )
+                        }
+                    }
+                )
+            }
         }
+    }
+
+    private suspend fun checkLatestGithubRelease(currentVersion: String): AutoUpdateInfo? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val url = URL(GITHUB_LATEST_RELEASE_API)
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 8_000
+                    readTimeout = 8_000
+                    setRequestProperty("Accept", "application/vnd.github+json")
+                    setRequestProperty("User-Agent", "mpvExUltra-AutoUpdater")
+                }
+                try {
+                    if (conn.responseCode !in 200..299) return@runCatching null
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val json = JSONObject(body)
+                    val tag = json.optString("tag_name", "").trim()
+                    val htmlUrl = json.optString("html_url", GITHUB_REPO_FALLBACK_URL)
+                        .ifBlank { GITHUB_REPO_FALLBACK_URL }
+                    val notes = json.optString("body", "").take(500).trim()
+                    if (tag.isBlank() || !isRemoteNewer(currentVersion, tag)) return@runCatching null
+                    AutoUpdateInfo(
+                        latestVersion = tag,
+                        releaseUrl = htmlUrl,
+                        releaseNotes = notes
+                    )
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+        }
+
+    private fun isRemoteNewer(current: String, remote: String): Boolean {
+        val curParts = current.trim().removePrefix("v").removePrefix("V")
+            .substringBefore('-')
+            .split('.')
+            .map { it.toIntOrNull() ?: 0 }
+        val remParts = remote.trim().removePrefix("v").removePrefix("V")
+            .substringBefore('-')
+            .split('.')
+            .map { it.toIntOrNull() ?: 0 }
+        val maxLen = maxOf(curParts.size, remParts.size)
+        for (i in 0 until maxLen) {
+            val c = curParts.getOrElse(i) { 0 }
+            val r = remParts.getOrElse(i) { 0 }
+            if (r > c) return true
+            if (r < c) return false
+        }
+        return false
     }
 
     private fun resolveTreeUriToPath(treeUri: Uri): String? {
