@@ -17,7 +17,9 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,11 +35,15 @@ import coil.compose.AsyncImage
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 import coil.request.ImageRequest
+import kotlinx.coroutines.delay
 
 @Composable
 fun GojoLoadingOverlay(
     modifier: Modifier = Modifier,
-    accentColor: Color = Color(0xFF00E5FF)
+    accentColor: Color = Color(0xFF00E5FF),
+    durationMillis: Int = 10_000,
+    isLoading: Boolean = false,
+    onFinished: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val gifImageLoader = remember(context) {
@@ -52,15 +58,32 @@ fun GojoLoadingOverlay(
             .build()
     }
 
+    val currentIsLoading by rememberUpdatedState(isLoading)
+    val currentOnFinished by rememberUpdatedState(onFinished)
+
     val progress = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
+        val safeDuration = durationMillis.coerceAtLeast(1_000)
         progress.animateTo(
-            targetValue = 1f,
+            targetValue = 0.99f,
             animationSpec = tween(
-                durationMillis = 10_000,
+                durationMillis = (safeDuration - 100).coerceAtLeast(100),
                 easing = LinearEasing
             )
         )
+        // Agar background scan abhi chal raha ho to 99% par rukkar wait karega
+        while (currentIsLoading) {
+            delay(50L)
+        }
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(
+                durationMillis = 100,
+                easing = LinearEasing
+            )
+        )
+        // 100% hit hote hi turant overlay close hoga (GIF extra dance nahi karega)
+        currentOnFinished()
     }
 
     val percent = (progress.value * 100f).toInt().coerceIn(0, 100)
