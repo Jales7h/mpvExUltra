@@ -63,6 +63,7 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -540,6 +541,8 @@ fun UltraLibraryScreen(
     accentThemeMode: String = "adaptive",
     glowIntensity: Int = 2,
     glowStrengthPercent: Int = glowIntensityToPercent(glowIntensity),
+    hasStoragePermission: Boolean = true,
+    permissionDenied: Boolean = false,
     heroSessionSeed: Long = remember { Random.nextLong() },
     initialAccentColor: Color = UltraCyan,
     onAccentColorChanged: (Color) -> Unit = {},
@@ -795,19 +798,57 @@ fun UltraLibraryScreen(
             }
     ) {
         when {
-            state.isLoading || (showGojoIntro && state.errorMessage == null) -> {
+            // Permission dialog ke time GIF aur 8s timer bilkul start nahi hoga
+            !hasStoragePermission && !permissionDenied -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Allow storage permission to load your library...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = UltraTextMuted
+                    )
+                }
+            }
+
+            // Permission milne ke baad hi GIF + 0% -> 100% progress bar exact 8 sec ke liye chalega
+            hasStoragePermission && showGojoIntro && state.errorMessage == null -> {
                 GojoLoadingOverlay(
                     modifier = Modifier.fillMaxSize(),
                     accentColor = animatedAccent,
-                    durationMillis = 10_000,
+                    durationMillis = 8_000,
                     isLoading = state.isLoading,
                     onFinished = {
-                        if (showGojoIntro) {
-                            introPrefs.edit().putBoolean("gojo_intro_shown", true).apply()
-                            showGojoIntro = false
-                        }
+                        introPrefs.edit().putBoolean("gojo_intro_shown", true).apply()
+                        showGojoIntro = false
                     }
                 )
+            }
+
+            // Agar 8 sec ke baad bhi scan chal raha ho to GIF nahi, clean spinner dikhega
+            state.isLoading && state.movies.isEmpty() && state.series.isEmpty() && state.folders.isEmpty() -> {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = animatedAccent,
+                            strokeWidth = 3.dp
+                        )
+                        Text(
+                            text = "Scanning library...",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = UltraTextMuted
+                        )
+                    }
+                }
             }
 
             state.errorMessage != null && state.movies.isEmpty() && state.series.isEmpty() && state.folders.isEmpty() -> {
