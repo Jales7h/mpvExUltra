@@ -1,5 +1,10 @@
 package app.marlboroadvance.mpvex.ultra
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -33,20 +38,28 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,9 +71,17 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.marlboroadvance.mpvex.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlin.math.sin
 
 private val SettingsBlack = Color(0xFF000000)
@@ -70,6 +91,17 @@ private val SettingsCyan = Color(0xFF26D0E8)
 private val SettingsGreen = Color(0xFF22C55E)
 private val SettingsTextPrimary = Color(0xFFFFFFFF)
 private val SettingsTextMuted = Color(0xFFC8CAD4)
+
+private const val GITHUB_REPO_URL = "https://github.com/Jalesh7Dh-dev/mpvExUltra"
+private const val GITHUB_ISSUES_URL = "https://github.com/Jalesh7Dh-dev/mpvExUltra/issues"
+private const val GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/Jalesh7Dh-dev/mpvExUltra/releases/latest"
+
+private data class UpdateInfo(
+    val latestVersion: String,
+    val releaseUrl: String,
+    val releaseNotes: String,
+    val isUpdateAvailable: Boolean
+)
 
 @Composable
 fun UltraSettingsScreen(
@@ -97,8 +129,12 @@ fun UltraSettingsScreen(
     onOpenStoragePermissions: () -> Unit,
     onOpenPlayerSettings: () -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var statusNotice by remember { mutableStateOf<String?>(null) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
 
     val targetAccent = remember(adaptiveColorEnabled, accentThemeMode, adaptiveAccentColor) {
         when {
@@ -157,6 +193,10 @@ fun UltraSettingsScreen(
         1 -> 0.14f
         3 -> 0.34f
         else -> 0.24f
+    }
+
+    val versionLabel = remember {
+        "v${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_SHA})"
     }
 
     Box(
@@ -349,6 +389,18 @@ fun UltraSettingsScreen(
             }
 
             item { SettingsGroupLabel("Appearance & Glow", activeAccent) }
+
+            item {
+                SettingsToggleCard(
+                    title = "AMOLED Black mode",
+                    subtitle = "Use pure black (#000000) background instead of glow",
+                    checked = !adaptiveColorEnabled,
+                    accentColor = activeAccent,
+                    cardColor = cardBg,
+                    borderColor = cardBorder,
+                    onCheckedChange = { amoledOn -> onToggleAdaptiveColor(!amoledOn) }
+                )
+            }
 
             item {
                 SettingsToggleCard(
@@ -652,7 +704,197 @@ fun UltraSettingsScreen(
                     onClick = onOpenPlayerSettings
                 )
             }
+
+            item { SettingsGroupLabel("About & Support", activeAccent) }
+
+            item {
+                SettingsActionCard(
+                    icon = Icons.Filled.SystemUpdate,
+                    title = if (isCheckingUpdate) "Checking for updates..." else "Check for Updates",
+                    subtitle = "Current: $versionLabel",
+                    accentColor = activeAccent,
+                    cardColor = cardBg,
+                    borderColor = cardBorder,
+                    onClick = {
+                        if (!isCheckingUpdate) {
+                            isCheckingUpdate = true
+                            statusNotice = "Checking GitHub for the latest release..."
+                            scope.launch {
+                                val result = fetchLatestGithubRelease(BuildConfig.VERSION_NAME)
+                                isCheckingUpdate = false
+                                if (result == null) {
+                                    statusNotice = "Could not check for updates. Check your internet connection."
+                                } else if (result.isUpdateAvailable) {
+                                    statusNotice = null
+                                    updateInfo = result
+                                } else {
+                                    statusNotice = "You are on the latest version (${result.latestVersion})."
+                                }
+                            }
+                        }
+                    }
+                )
+            }
+
+            item {
+                SettingsActionCard(
+                    icon = Icons.Filled.Star,
+                    title = "Star on GitHub",
+                    subtitle = "Jalesh7Dh-dev/mpvExUltra — support the project",
+                    accentColor = activeAccent,
+                    cardColor = cardBg,
+                    borderColor = cardBorder,
+                    onClick = {
+                        openExternalUrl(context, GITHUB_REPO_URL)
+                    }
+                )
+            }
+
+            item {
+                SettingsActionCard(
+                    icon = Icons.Filled.BugReport,
+                    title = "Report a Bug / Request Feature",
+                    subtitle = "Open GitHub Issues to send feedback",
+                    accentColor = activeAccent,
+                    cardColor = cardBg,
+                    borderColor = cardBorder,
+                    onClick = {
+                        openExternalUrl(context, GITHUB_ISSUES_URL)
+                    }
+                )
+            }
+
+            item {
+                SettingsActionCard(
+                    icon = Icons.Filled.Share,
+                    title = "Share mpvExUltra",
+                    subtitle = "Send the GitHub link to friends",
+                    accentColor = activeAccent,
+                    cardColor = cardBg,
+                    borderColor = cardBorder,
+                    onClick = {
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(
+                                Intent.EXTRA_TEXT,
+                                "Check out mpvExUltra on GitHub: $GITHUB_REPO_URL"
+                            )
+                        }
+                        runCatching {
+                            context.startActivity(Intent.createChooser(sendIntent, "Share mpvExUltra"))
+                        }
+                    }
+                )
+            }
+
+            item {
+                SettingsActionCard(
+                    icon = Icons.Filled.Info,
+                    title = "Version & Build Info",
+                    subtitle = "$versionLabel — tap to copy",
+                    accentColor = activeAccent,
+                    cardColor = cardBg,
+                    borderColor = cardBorder,
+                    onClick = {
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("mpvExUltra version", versionLabel))
+                        statusNotice = "Copied: $versionLabel"
+                    }
+                )
+            }
         }
+    }
+
+    updateInfo?.let { info ->
+        AlertDialog(
+            onDismissRequest = { updateInfo = null },
+            containerColor = cardBg,
+            title = {
+                Text(
+                    text = "Update available (${info.latestVersion})",
+                    color = SettingsTextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = info.releaseNotes.ifBlank { "A newer version of mpvExUltra is available on GitHub." },
+                    color = SettingsTextMuted,
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        updateInfo = null
+                        openExternalUrl(context, info.releaseUrl)
+                    }
+                ) {
+                    Text("Download", color = activeAccent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { updateInfo = null }) {
+                    Text("Later", color = SettingsTextMuted)
+                }
+            }
+        )
+    }
+}
+
+private suspend fun fetchLatestGithubRelease(currentVersion: String): UpdateInfo? = withContext(Dispatchers.IO) {
+    runCatching {
+        val url = URL(GITHUB_LATEST_RELEASE_API)
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 8_000
+            readTimeout = 8_000
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("User-Agent", "mpvExUltra-Updater")
+        }
+        try {
+            if (conn.responseCode !in 200..299) return@runCatching null
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val json = JSONObject(body)
+            val tag = json.optString("tag_name", "").trim()
+            val htmlUrl = json.optString("html_url", GITHUB_REPO_URL).ifBlank { GITHUB_REPO_URL }
+            val notes = json.optString("body", "").take(500).trim()
+            if (tag.isBlank()) return@runCatching null
+            val isNewer = isRemoteVersionNewer(currentVersion, tag)
+            UpdateInfo(
+                latestVersion = tag,
+                releaseUrl = htmlUrl,
+                releaseNotes = notes,
+                isUpdateAvailable = isNewer
+            )
+        } finally {
+            conn.disconnect()
+        }
+    }.getOrNull()
+}
+
+private fun isRemoteVersionNewer(current: String, remote: String): Boolean {
+    val curParts = current.trim().removePrefix("v").removePrefix("V")
+        .substringBefore('-')
+        .split('.')
+        .map { it.toIntOrNull() ?: 0 }
+    val remParts = remote.trim().removePrefix("v").removePrefix("V")
+        .substringBefore('-')
+        .split('.')
+        .map { it.toIntOrNull() ?: 0 }
+    val maxLen = maxOf(curParts.size, remParts.size)
+    for (i in 0 until maxLen) {
+        val c = curParts.getOrElse(i) { 0 }
+        val r = remParts.getOrElse(i) { 0 }
+        if (r > c) return true
+        if (r < c) return false
+    }
+    return false
+}
+
+private fun openExternalUrl(context: Context, url: String) {
+    runCatching {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     }
 }
 
