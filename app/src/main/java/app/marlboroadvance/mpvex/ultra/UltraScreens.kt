@@ -162,6 +162,27 @@ internal val ultraAccentPresets = listOf(
 internal fun resolvePresetAccent(mode: String): Color =
     ultraAccentPresets.firstOrNull { it.key == mode }?.swatch ?: UltraCyan
 
+internal fun glowIntensityToPercent(level: Int): Int = when (level.coerceIn(1, 3)) {
+    1 -> 30
+    3 -> 100
+    else -> 65
+}
+
+internal fun interpolateGlowValue(
+    percent: Int,
+    at0: Float,
+    at30: Float,
+    at65: Float,
+    at100: Float
+): Float {
+    val t = percent.coerceIn(0, 100)
+    return when {
+        t <= 30 -> at0 + (at30 - at0) * (t / 30f)
+        t <= 65 -> at30 + (at65 - at30) * ((t - 30f) / 35f)
+        else -> at65 + (at100 - at65) * ((t - 65f) / 35f)
+    }
+}
+
 internal data class UltraThemePalette(
     val bgTop: Color,
     val bgMid: Color,
@@ -171,23 +192,27 @@ internal data class UltraThemePalette(
     val borderTint: Color
 )
 
-internal fun deriveUltraThemePalette(accent: Color, glowIntensity: Int): UltraThemePalette {
+internal fun deriveUltraThemePaletteForPercent(accent: Color, glowPercent: Int): UltraThemePalette {
+    val safePct = glowPercent.coerceIn(0, 100)
+    if (safePct == 0) {
+        return UltraThemePalette(
+            bgTop = UltraBlack,
+            bgMid = UltraBlack,
+            bgBottom = UltraBlack,
+            cardSurface = Color(0xFF13141B),
+            glassBar = Color(0xFF181922).copy(alpha = 0.90f),
+            borderTint = Color.White.copy(alpha = 0.14f)
+        )
+    }
+
     val hsv = FloatArray(3)
     android.graphics.Color.colorToHSV(accent.toArgb(), hsv)
     val hue = hsv[0]
     val isYellowGreen = hue in 42f..170f
     val hueDim = if (isYellowGreen) 0.82f else 1.0f
 
-    val baseVal = when (glowIntensity.coerceIn(1, 3)) {
-        1 -> 0.22f * hueDim
-        3 -> 0.50f * hueDim
-        else -> 0.38f * hueDim
-    }
-    val baseSat = when (glowIntensity.coerceIn(1, 3)) {
-        1 -> 0.64f
-        3 -> 0.86f
-        else -> 0.78f
-    }
+    val baseVal = interpolateGlowValue(safePct, 0f, 0.22f, 0.38f, 0.50f) * hueDim
+    val baseSat = interpolateGlowValue(safePct, 0f, 0.64f, 0.78f, 0.86f)
 
     val bgTop = Color(
         android.graphics.Color.HSVToColor(
@@ -206,13 +231,17 @@ internal fun deriveUltraThemePalette(accent: Color, glowIntensity: Int): UltraTh
             floatArrayOf(
                 (hue + 14f) % 360f,
                 (baseSat * 0.98f).coerceAtMost(0.86f),
-                (baseVal * 0.78f).coerceAtLeast(0.14f)
+                (baseVal * 0.78f).coerceAtMost(0.45f)
             )
         )
     )
-    val cardSurface = lerp(Color(0xFF13141B), bgTop, 0.56f)
-    val glassBar = lerp(Color(0xFF181922), bgMid, 0.78f).copy(alpha = 0.90f)
-    val borderTint = lerp(Color.White, accent, 0.60f).copy(alpha = 0.30f)
+
+    val rampToSoft = (safePct / 30f).coerceAtMost(1f)
+    val rampToBright = (safePct / 65f).coerceAtMost(1f)
+    val cardSurface = lerp(Color(0xFF13141B), bgTop, 0.56f * rampToSoft)
+    val glassBar = lerp(Color(0xFF181922), bgMid, 0.78f * rampToSoft).copy(alpha = 0.90f)
+    val borderAlpha = interpolateGlowValue(safePct, 0.14f, 0.24f, 0.30f, 0.36f)
+    val borderTint = lerp(Color.White, accent, 0.60f * rampToBright).copy(alpha = borderAlpha)
 
     return UltraThemePalette(
         bgTop = bgTop,
@@ -223,6 +252,9 @@ internal fun deriveUltraThemePalette(accent: Color, glowIntensity: Int): UltraTh
         borderTint = borderTint
     )
 }
+
+internal fun deriveUltraThemePalette(accent: Color, glowIntensity: Int): UltraThemePalette =
+    deriveUltraThemePaletteForPercent(accent, glowIntensityToPercent(glowIntensity))
 
 internal fun buildCachedImageRequest(
     context: Context,
@@ -506,6 +538,7 @@ fun UltraLibraryScreen(
     adaptiveColorEnabled: Boolean = true,
     accentThemeMode: String = "adaptive",
     glowIntensity: Int = 2,
+    glowStrengthPercent: Int = glowIntensityToPercent(glowIntensity),
     heroSessionSeed: Long = remember { Random.nextLong() },
     initialAccentColor: Color = UltraCyan,
     onAccentColorChanged: (Color) -> Unit = {},
@@ -570,7 +603,8 @@ fun UltraLibraryScreen(
 
     val heroColors = remember { mutableStateMapOf<String, Color>() }
     val safeCols = gridColumns.coerceIn(2, 3)
-    val safeGlowLevel = glowIntensity.coerceIn(1, 3)
+    val safeGlowPercent = glowStrengthPercent.coerceIn(0, 100)
+    val effectiveGlowEnabled = adaptiveColorEnabled && safeGlowPercent > 0
 
     val heroCandidates = remember(state.continueWatching, state.movies, state.series) {
         val map = LinkedHashMap<String, HeroEntry>()
@@ -657,36 +691,36 @@ fun UltraLibraryScreen(
         label = "ultra_accent_color"
     )
 
-    val rawPalette = remember(targetAccent, safeGlowLevel) {
-        deriveUltraThemePalette(targetAccent, safeGlowLevel)
+    val rawPalette = remember(targetAccent, safeGlowPercent) {
+        deriveUltraThemePaletteForPercent(targetAccent, safeGlowPercent)
     }
     val animBgTop by animateColorAsState(
-        targetValue = if (adaptiveColorEnabled) rawPalette.bgTop else UltraBlack,
+        targetValue = if (effectiveGlowEnabled) rawPalette.bgTop else UltraBlack,
         animationSpec = tween(durationMillis = 850, easing = FastOutSlowInEasing),
         label = "ultra_bg_top"
     )
     val animBgMid by animateColorAsState(
-        targetValue = if (adaptiveColorEnabled) rawPalette.bgMid else UltraBlack,
+        targetValue = if (effectiveGlowEnabled) rawPalette.bgMid else UltraBlack,
         animationSpec = tween(durationMillis = 850, easing = FastOutSlowInEasing),
         label = "ultra_bg_mid"
     )
     val animBgBottom by animateColorAsState(
-        targetValue = if (adaptiveColorEnabled) rawPalette.bgBottom else UltraBlack,
+        targetValue = if (effectiveGlowEnabled) rawPalette.bgBottom else UltraBlack,
         animationSpec = tween(durationMillis = 850, easing = FastOutSlowInEasing),
         label = "ultra_bg_bottom"
     )
     val animCardSurface by animateColorAsState(
-        targetValue = if (adaptiveColorEnabled) rawPalette.cardSurface else UltraSurface,
+        targetValue = if (effectiveGlowEnabled) rawPalette.cardSurface else UltraSurface,
         animationSpec = tween(durationMillis = 750, easing = FastOutSlowInEasing),
         label = "ultra_card_surface"
     )
     val animGlassBar by animateColorAsState(
-        targetValue = if (adaptiveColorEnabled) rawPalette.glassBar else UltraGlass,
+        targetValue = if (effectiveGlowEnabled) rawPalette.glassBar else UltraGlass,
         animationSpec = tween(durationMillis = 750, easing = FastOutSlowInEasing),
         label = "ultra_glass_bar"
     )
     val animBorderTint by animateColorAsState(
-        targetValue = if (adaptiveColorEnabled) rawPalette.borderTint else UltraBorder,
+        targetValue = if (effectiveGlowEnabled) rawPalette.borderTint else UltraBorder,
         animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing),
         label = "ultra_border_tint"
     )
@@ -710,17 +744,13 @@ fun UltraLibraryScreen(
         ),
         label = "ultra_orb_drift"
     )
-    val orbAlpha = when (safeGlowLevel) {
-        1 -> 0.22f
-        3 -> 0.50f
-        else -> 0.38f
-    }
+    val orbAlpha = interpolateGlowValue(safeGlowPercent, 0f, 0.22f, 0.38f, 0.50f)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .drawBehind {
-                if (adaptiveColorEnabled) {
+                if (effectiveGlowEnabled) {
                     drawRect(
                         brush = Brush.verticalGradient(
                             0.0f to activePalette.bgTop,
@@ -728,41 +758,43 @@ fun UltraLibraryScreen(
                             1.0f to activePalette.bgBottom
                         )
                     )
-                    val motionShift = if (tabPagerState.settledPage == 0) pageOffset * 0.34f else 0f
-                    val wave = sin(driftProgress * Math.PI).toFloat()
-                    val orb1Center = Offset(
-                        x = size.width * (0.18f + 0.62f * driftProgress + motionShift),
-                        y = size.height * (0.48f + 0.10f * wave)
-                    )
-                    val orb2Center = Offset(
-                        x = size.width * (0.84f - 0.60f * driftProgress - motionShift * 0.7f),
-                        y = size.height * (0.84f - 0.08f * wave)
-                    )
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                animatedAccent.copy(alpha = orbAlpha),
-                                animatedAccent.copy(alpha = orbAlpha * 0.34f),
-                                Color.Transparent
+                    if (orbAlpha > 0.005f) {
+                        val motionShift = if (tabPagerState.settledPage == 0) pageOffset * 0.34f else 0f
+                        val wave = sin(driftProgress * Math.PI).toFloat()
+                        val orb1Center = Offset(
+                            x = size.width * (0.18f + 0.62f * driftProgress + motionShift),
+                            y = size.height * (0.48f + 0.10f * wave)
+                        )
+                        val orb2Center = Offset(
+                            x = size.width * (0.84f - 0.60f * driftProgress - motionShift * 0.7f),
+                            y = size.height * (0.84f - 0.08f * wave)
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    animatedAccent.copy(alpha = orbAlpha),
+                                    animatedAccent.copy(alpha = orbAlpha * 0.34f),
+                                    Color.Transparent
+                                ),
+                                center = orb1Center,
+                                radius = size.width * 0.94f
                             ),
-                            center = orb1Center,
-                            radius = size.width * 0.94f
-                        ),
-                        radius = size.width * 0.94f,
-                        center = orb1Center
-                    )
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                animatedAccent.copy(alpha = orbAlpha * 0.78f),
-                                Color.Transparent
+                            radius = size.width * 0.94f,
+                            center = orb1Center
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    animatedAccent.copy(alpha = orbAlpha * 0.78f),
+                                    Color.Transparent
+                                ),
+                                center = orb2Center,
+                                radius = size.width * 0.88f
                             ),
-                            center = orb2Center,
-                            radius = size.width * 0.88f
-                        ),
-                        radius = size.width * 0.88f,
-                        center = orb2Center
-                    )
+                            radius = size.width * 0.88f,
+                            center = orb2Center
+                        )
+                    }
                 } else {
                     drawRect(color = UltraBlack)
                 }
@@ -825,8 +857,9 @@ fun UltraLibraryScreen(
                                             pagerState = heroPagerState,
                                             accentColor = animatedAccent,
                                             palette = activePalette,
-                                            glowEnabled = adaptiveColorEnabled,
-                                            glowIntensity = safeGlowLevel,
+                                            glowEnabled = effectiveGlowEnabled,
+                                            glowIntensity = glowIntensity,
+                                            glowStrengthPercent = safeGlowPercent,
                                             onPlay = { entry ->
                                                 when (entry) {
                                                     is HeroEntry.MovieEntry -> onPlayMedia(entry.item)
@@ -1073,7 +1106,8 @@ fun UltraLibraryScreen(
             selectedTab = tabPagerState.targetPage,
             palette = activePalette,
             accentColor = animatedAccent,
-            glowEnabled = adaptiveColorEnabled,
+            glowEnabled = effectiveGlowEnabled,
+            glowStrengthPercent = safeGlowPercent,
             onSelectTab = { index ->
                 scope.launch {
                     tabPagerState.animateScrollToPage(index)
@@ -1090,7 +1124,7 @@ fun UltraLibraryScreen(
     actionTarget?.let { target ->
         ModalBottomSheet(
             onDismissRequest = { actionTarget = null },
-            containerColor = if (adaptiveColorEnabled) activePalette.cardSurface else Color(0xFF14151C)
+            containerColor = if (effectiveGlowEnabled) activePalette.cardSurface else Color(0xFF14151C)
         ) {
             Column(
                 modifier = Modifier
@@ -1140,7 +1174,7 @@ fun UltraLibraryScreen(
         var text by remember(target.id) { mutableStateOf(stem) }
         AlertDialog(
             onDismissRequest = { renameTarget = null },
-            containerColor = if (adaptiveColorEnabled) activePalette.cardSurface else Color(0xFF181922),
+            containerColor = if (effectiveGlowEnabled) activePalette.cardSurface else Color(0xFF181922),
             title = { Text("Rename file", color = UltraTextPrimary) },
             text = {
                 OutlinedTextField(
@@ -1176,7 +1210,7 @@ fun UltraLibraryScreen(
     deleteTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
-            containerColor = if (adaptiveColorEnabled) activePalette.cardSurface else Color(0xFF181922),
+            containerColor = if (effectiveGlowEnabled) activePalette.cardSurface else Color(0xFF181922),
             title = { Text("Delete video?", color = UltraTextPrimary) },
             text = {
                 Text(
@@ -1455,7 +1489,8 @@ private fun DynamicHeroBanner(
     accentColor: Color,
     palette: UltraThemePalette,
     glowEnabled: Boolean,
-    glowIntensity: Int,
+    glowIntensity: Int = 2,
+    glowStrengthPercent: Int = glowIntensityToPercent(glowIntensity),
     onPlay: (HeroEntry) -> Unit,
     onInfo: (HeroEntry) -> Unit,
     onRescan: () -> Unit
@@ -1478,31 +1513,13 @@ private fun DynamicHeroBanner(
         }
     }
 
-    val heroTintAlpha = when (glowIntensity) {
-        1 -> 0.20f
-        3 -> 0.44f
-        else -> 0.32f
-    }
-    val bloomAlpha = when (glowIntensity) {
-        1 -> 0.52f
-        3 -> 0.95f
-        else -> 0.76f
-    }
-    val spreadX = when (glowIntensity) {
-        1 -> 12f
-        3 -> 18f
-        else -> 15f
-    }
-    val spreadY = when (glowIntensity) {
-        1 -> 9f
-        3 -> 15f
-        else -> 12f
-    }
-    val eyebrowShadowBlur = when (glowIntensity) {
-        1 -> 16f
-        3 -> 32f
-        else -> 24f
-    }
+    val safePct = glowStrengthPercent.coerceIn(0, 100)
+    val heroTintAlpha = interpolateGlowValue(safePct, 0f, 0.20f, 0.32f, 0.44f)
+    val bloomAlpha = interpolateGlowValue(safePct, 0f, 0.52f, 0.76f, 0.95f)
+    val spreadX = interpolateGlowValue(safePct, 0f, 12f, 15f, 18f)
+    val spreadY = interpolateGlowValue(safePct, 0f, 9f, 12f, 15f)
+    val eyebrowShadowBlur = interpolateGlowValue(safePct, 0f, 16f, 24f, 32f)
+    val borderAlpha = (0.16f + 0.39f * (safePct / 65f)).coerceAtMost(0.62f)
     val onAccentColor = if (accentColor.luminance() > 0.48f) UltraBlack else UltraTextPrimary
     val eyebrowColor = if (glowEnabled) lerp(accentColor, Color.White, 0.28f) else UltraCyan
 
@@ -1551,7 +1568,7 @@ private fun DynamicHeroBanner(
                         )
                     }
 
-                    if (glowEnabled) {
+                    if (glowEnabled && heroTintAlpha > 0.005f) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1576,7 +1593,7 @@ private fun DynamicHeroBanner(
                     Text(
                         text = entry.eyebrow,
                         style = MaterialTheme.typography.labelSmall.copy(
-                            shadow = if (glowEnabled) {
+                            shadow = if (glowEnabled && eyebrowShadowBlur > 0.5f) {
                                 Shadow(
                                     color = accentColor.copy(alpha = 0.95f),
                                     offset = Offset.Zero,
@@ -1622,7 +1639,7 @@ private fun DynamicHeroBanner(
                         ) {
                             Box(
                                 modifier = Modifier.drawBehind {
-                                    if (glowEnabled) {
+                                    if (glowEnabled && bloomAlpha > 0.005f) {
                                         val sx = spreadX.dp.toPx()
                                         val sy = spreadY.dp.toPx()
                                         drawRoundRect(
@@ -1675,7 +1692,7 @@ private fun DynamicHeroBanner(
                                     .size(44.dp)
                                     .border(
                                         1.dp,
-                                        if (glowEnabled) accentColor.copy(alpha = 0.55f) else UltraBorder,
+                                        if (glowEnabled) accentColor.copy(alpha = borderAlpha) else UltraBorder,
                                         CircleShape
                                     )
                             ) {
@@ -1702,7 +1719,7 @@ private fun DynamicHeroBanner(
                                             .height(6.dp)
                                             .width(if (active) 20.dp else 6.dp)
                                             .drawBehind {
-                                                if (active && glowEnabled) {
+                                                if (active && glowEnabled && bloomAlpha > 0.005f) {
                                                     val pad = 5.dp.toPx()
                                                     drawRoundRect(
                                                         color = accentColor.copy(alpha = bloomAlpha * 0.55f),
@@ -1745,7 +1762,7 @@ private fun DynamicHeroBanner(
                     .background(if (glowEnabled) palette.bgTop.copy(alpha = 0.54f) else UltraBlack.copy(alpha = 0.55f))
                     .border(
                         1.dp,
-                        if (glowEnabled) accentColor.copy(alpha = 0.55f) else UltraBorder,
+                        if (glowEnabled) accentColor.copy(alpha = borderAlpha) else UltraBorder,
                         CircleShape
                     )
             ) {
@@ -2083,17 +2100,19 @@ private fun FloatingUltraBottomBar(
     palette: UltraThemePalette,
     accentColor: Color,
     glowEnabled: Boolean,
+    glowStrengthPercent: Int = 65,
     onSelectTab: (Int) -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val borderAlpha = (0.14f + 0.34f * (glowStrengthPercent.coerceIn(0, 100) / 65f)).coerceAtMost(0.56f)
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = if (glowEnabled) palette.glassBar else UltraGlass,
         shadowElevation = 12.dp,
         modifier = modifier.border(
             1.dp,
-            if (glowEnabled) accentColor.copy(alpha = 0.48f) else UltraBorder,
+            if (glowEnabled) accentColor.copy(alpha = borderAlpha) else UltraBorder,
             RoundedCornerShape(999.dp)
         )
     ) {
