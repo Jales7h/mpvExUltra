@@ -8,6 +8,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,7 +52,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -779,15 +779,19 @@ fun UltraDetailScreen(
                                 effectiveGlowEnabled -> activePalette.glassBar
                                 else -> GlassElevated
                             },
-                            modifier = Modifier
-                                .size(46.dp)
-                                .border(
-                                    1.dp,
-                                    if (effectiveGlowEnabled) animatedAccent.copy(alpha = accentBorderAlpha) else GlassBorder,
-                                    CircleShape
-                                )
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (effectiveGlowEnabled) {
+                                    animatedAccent.copy(alpha = accentBorderAlpha)
+                                } else {
+                                    GlassBorder
+                                }
+                            )
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
+                            Box(
+                                modifier = Modifier.size(44.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Icon(
                                     imageVector = if (isWatched) Icons.Filled.Visibility else Icons.Outlined.VisibilityOff,
                                     contentDescription = if (isWatched) "Watched" else "Mark watched",
@@ -1062,16 +1066,23 @@ fun UltraDetailScreen(
             Surface(
                 onClick = onBack,
                 shape = CircleShape,
-                color = if (effectiveGlowEnabled) activePalette.bgTop.copy(alpha = 0.56f) else AmoledBlack.copy(alpha = 0.55f),
-                modifier = Modifier.border(
-                    1.dp,
-                    if (effectiveGlowEnabled) animatedAccent.copy(alpha = accentBorderAlpha) else GlassBorder,
-                    CircleShape
+                color = if (effectiveGlowEnabled) {
+                    activePalette.bgTop.copy(alpha = 0.62f)
+                } else {
+                    AmoledBlack.copy(alpha = 0.55f)
+                },
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (effectiveGlowEnabled) {
+                        animatedAccent.copy(alpha = accentBorderAlpha)
+                    } else {
+                        GlassBorder
+                    }
                 )
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -1083,32 +1094,41 @@ fun UltraDetailScreen(
                     Text(
                         text = "Back",
                         style = MaterialTheme.typography.labelLarge,
-                        color = TextPrimary
+                        color = TextPrimary,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }
 
             Box {
-                IconButton(
+                Surface(
                     onClick = { menuExpanded = true },
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (effectiveGlowEnabled) activePalette.bgTop.copy(alpha = 0.56f)
-                            else AmoledBlack.copy(alpha = 0.55f)
-                        )
-                        .border(
-                            1.dp,
-                            if (effectiveGlowEnabled) animatedAccent.copy(alpha = accentBorderAlpha) else GlassBorder,
-                            CircleShape
-                        )
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.MoreVert,
-                        contentDescription = "More options",
-                        tint = TextPrimary
+                    shape = CircleShape,
+                    color = if (effectiveGlowEnabled) {
+                        activePalette.bgTop.copy(alpha = 0.62f)
+                    } else {
+                        AmoledBlack.copy(alpha = 0.55f)
+                    },
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (effectiveGlowEnabled) {
+                            animatedAccent.copy(alpha = accentBorderAlpha)
+                        } else {
+                            GlassBorder
+                        }
                     )
+                ) {
+                    Box(
+                        modifier = Modifier.size(40.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MoreVert,
+                            contentDescription = "More options",
+                            tint = TextPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
 
                 DropdownMenu(
@@ -1470,7 +1490,7 @@ private fun MetaPill(
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = containerColor,
-        modifier = Modifier.border(1.dp, borderColor, RoundedCornerShape(999.dp))
+        border = BorderStroke(1.dp, borderColor)
     ) {
         Text(
             text = text,
