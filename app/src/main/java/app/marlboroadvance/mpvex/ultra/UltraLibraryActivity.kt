@@ -118,6 +118,8 @@ class UltraLibraryActivity : ComponentActivity() {
             var hasStoragePermission by remember { mutableStateOf(hasMediaReadPermission()) }
             var permissionDenied by remember { mutableStateOf(false) }
             var availableUpdate by remember { mutableStateOf<AutoUpdateInfo?>(null) }
+            var showAllFilesAccessDialog by remember { mutableStateOf(false) }
+            var hasPromptedAllFilesThisSession by remember { mutableStateOf(false) }
 
             var hideShortClips by remember { mutableStateOf(prefsStore.isHideNonMediaClips()) }
             var showRatings by remember { mutableStateOf(prefsStore.isShowRatings()) }
@@ -133,6 +135,15 @@ class UltraLibraryActivity : ComponentActivity() {
             }
             val heroSessionSeed = rememberSaveable { Random.nextLong() }
             var hasScannedOnce by remember { mutableStateOf(false) }
+
+            fun promptAllFilesIfMissing(force: Boolean = false) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+                    if (force || !hasPromptedAllFilesThisSession) {
+                        hasPromptedAllFilesThisSession = true
+                        showAllFilesAccessDialog = true
+                    }
+                }
+            }
 
             val availableFolders = remember(libraryState.movies, libraryState.series, libraryState.folders) {
                 buildSet {
@@ -237,6 +248,7 @@ class UltraLibraryActivity : ComponentActivity() {
                             if (granted) {
                                 hasStoragePermission = true
                                 permissionDenied = false
+                                promptAllFilesIfMissing(force = false)
                                 scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
                             } else {
                                 hasStoragePermission = false
@@ -259,6 +271,7 @@ class UltraLibraryActivity : ComponentActivity() {
 
                 hasStoragePermission = true
                 permissionDenied = false
+                promptAllFilesIfMissing(force = false)
                 if (!hasScannedOnce) {
                     libraryState = libraryState.copy(isLoading = true, errorMessage = null)
                 }
@@ -367,8 +380,10 @@ class UltraLibraryActivity : ComponentActivity() {
                     if (ok) {
                         Toast.makeText(applicationContext, "Renamed", Toast.LENGTH_SHORT).show()
                         runScan(requestIfMissing = false, forceFullDeepScan = true)
+                    } else if (!hasAllFilesAccess()) {
+                        promptAllFilesIfMissing(force = true)
                     } else {
-                        Toast.makeText(applicationContext, "Rename failed (check storage permission)", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(applicationContext, "Rename failed", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -382,8 +397,10 @@ class UltraLibraryActivity : ComponentActivity() {
                         Toast.makeText(applicationContext, "Deleted", Toast.LENGTH_SHORT).show()
                         if (closeDetail) detailTarget = null
                         runScan(requestIfMissing = false, forceFullDeepScan = true)
+                    } else if (!hasAllFilesAccess()) {
+                        promptAllFilesIfMissing(force = true)
                     } else {
-                        Toast.makeText(applicationContext, "Delete failed (check storage permission)", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(applicationContext, "Delete failed", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -405,6 +422,9 @@ class UltraLibraryActivity : ComponentActivity() {
                         val nowHasPerm = hasMediaReadPermission()
                         val justGranted = !hasStoragePermission && nowHasPerm
                         hasStoragePermission = nowHasPerm
+                        if (hasAllFilesAccess()) {
+                            showAllFilesAccessDialog = false
+                        }
                         if (nowHasPerm && (hasScannedOnce || justGranted)) {
                             permissionDenied = false
                             scope.launch { runScan(requestIfMissing = false, forceFullDeepScan = true) }
@@ -618,6 +638,49 @@ class UltraLibraryActivity : ComponentActivity() {
                 }
             }
 
+            if (showAllFilesAccessDialog) {
+                AlertDialog(
+                    onDismissRequest = { showAllFilesAccessDialog = false },
+                    containerColor = Color(0xFF14151B),
+                    title = {
+                        Text(
+                            text = "Allow All Files Access",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = "To rename or delete videos and series folders directly inside mpvExUltra, please turn on \"All files access\" for this app.",
+                            color = Color(0xFFC8CAD4),
+                            fontSize = 13.sp
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                showAllFilesAccessDialog = false
+                                openAllFilesAccessSettings()
+                            }
+                        ) {
+                            Text(
+                                text = "Allow",
+                                color = activeAccentColor,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showAllFilesAccessDialog = false }) {
+                            Text(
+                                text = "Later",
+                                color = Color(0xFFC8CAD4)
+                            )
+                        }
+                    }
+                )
+            }
+
             availableUpdate?.let { info ->
                 AlertDialog(
                     onDismissRequest = { availableUpdate = null },
@@ -752,6 +815,10 @@ class UltraLibraryActivity : ComponentActivity() {
         }.getOrNull()
     }
 
+    private fun hasAllFilesAccess(): Boolean {
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()
+    }
+
     private fun hasMediaReadPermission(): Boolean {
         val sdk = Build.VERSION.SDK_INT
         val hasStandard = if (sdk >= Build.VERSION_CODES.TIRAMISU) {
@@ -777,6 +844,25 @@ class UltraLibraryActivity : ComponentActivity() {
             arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
         mediaPermissionLauncher.launch(permissions)
+    }
+
+    private fun openAllFilesAccessSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val appIntent = Intent(
+                Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            runCatching { startActivity(appIntent) }
+                .onFailure {
+                    runCatching {
+                        startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                    }.onFailure {
+                        openAppPermissionSettings()
+                    }
+                }
+        } else {
+            openAppPermissionSettings()
+        }
     }
 
     private fun openAppPermissionSettings() {
