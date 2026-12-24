@@ -168,13 +168,15 @@ object UltraLibraryScanner {
 
         val uri = Uri.parse(item.uriString)
         val realPath = resolveRealPath(context, item.uriString)
-        if (realPath != null && realPath.isNotBlank()) {
+
+        // 1) Try direct File rename first (works when app has All Files Access / legacy storage)
+        if (!realPath.isNullOrBlank()) {
             val oldFile = File(realPath)
             val parent = oldFile.parentFile
             if (oldFile.exists() && parent != null) {
                 val newFile = File(parent, finalName)
                 if (newFile.exists()) return false to null
-                val renamed = oldFile.renameTo(newFile)
+                val renamed = runCatching { oldFile.renameTo(newFile) }.getOrDefault(false)
                 if (renamed) {
                     runCatching {
                         MediaScannerConnection.scanFile(
@@ -194,15 +196,48 @@ object UltraLibraryScanner {
             }
         }
 
-        if (uri.scheme == "content") {
+        // 2) Fallback: MediaStore content:// update (also resolves file:// URIs on Android 11+)
+        val targetContentUri: Uri? = if (uri.scheme == "content") {
+            uri
+        } else if (!realPath.isNullOrBlank()) {
+            runCatching {
+                context.contentResolver.query(
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    arrayOf(MediaStore.Video.Media._ID),
+                    "${MediaStore.Video.Media.DATA} = ?",
+                    arrayOf(realPath),
+                    null
+                )?.use { c ->
+                    if (c.moveToFirst()) {
+                        ContentUris.withAppendedId(
+                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                            c.getLong(0)
+                        )
+                    } else null
+                }
+            }.getOrNull()
+        } else null
+
+        if (targetContentUri != null) {
             val updated = runCatching {
                 val values = ContentValues().apply {
                     put(MediaStore.Video.Media.DISPLAY_NAME, finalName)
                 }
-                context.contentResolver.update(uri, values, null, null) > 0
+                context.contentResolver.update(targetContentUri, values, null, null) > 0
             }.getOrDefault(false)
-            if (updated) return true to item.uriString
+
+            if (updated) {
+                val newUriStr = targetContentUri.toString()
+                if (newUriStr != item.uriString) {
+                    UltraPrefsStore(context).apply {
+                        moveProgressKey(item.uriString, newUriStr)
+                        moveManualOverrideKey("movie:${item.uriString}", "movie:$newUriStr")
+                    }
+                }
+                return true to newUriStr
+            }
         }
+
         return false to null
     }
 
