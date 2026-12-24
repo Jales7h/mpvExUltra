@@ -159,15 +159,72 @@ object UltraLibraryScanner {
         val trimmed = newStemName.trim()
         if (trimmed.isBlank()) return false to null
 
+        val uri = Uri.parse(item.uriString)
+        val realPath = resolveRealPath(context, item.uriString)
+
+        // Series ke liye episode file ki jagah uske parent folder ko rename karo
+        if (item.kind == MediaKind.SERIES_EPISODE && !realPath.isNullOrBlank()) {
+            val oldFile = File(realPath)
+            val oldDir = oldFile.parentFile
+            val grandParent = oldDir?.parentFile
+            if (oldDir != null &&
+                grandParent != null &&
+                oldDir.exists() &&
+                oldDir.isDirectory &&
+                oldDir.name.lowercase(Locale.ROOT) !in genericFolders
+            ) {
+                val newDir = File(grandParent, trimmed)
+                if (oldDir.absolutePath == newDir.absolutePath) return true to item.uriString
+                if (newDir.exists()) return false to null
+
+                val renamedDir = runCatching { oldDir.renameTo(newDir) }.getOrDefault(false)
+                if (renamedDir) {
+                    val scanPaths = mutableListOf(oldDir.absolutePath, newDir.absolutePath)
+                    runCatching {
+                        newDir.walkTopDown().maxDepth(3).forEach { f ->
+                            if (f.isFile && f.extension.lowercase(Locale.ROOT) in videoExtensions) {
+                                scanPaths += f.absolutePath
+                                val oldChildPath = f.absolutePath.replaceFirst(newDir.absolutePath, oldDir.absolutePath)
+                                scanPaths += oldChildPath
+                            }
+                        }
+                    }
+                    runCatching {
+                        MediaScannerConnection.scanFile(
+                            context,
+                            scanPaths.distinct().toTypedArray(),
+                            null,
+                            null
+                        )
+                    }
+
+                    val newFile = File(newDir, oldFile.name)
+                    val newUriStr = if (uri.scheme == "file") Uri.fromFile(newFile).toString() else item.uriString
+                    val oldSeriesKey = item.seriesKey
+                    val newSeriesBase = cleanTitle(trimmed).takeIf { it.isNotBlank() } ?: trimmed
+                    val newSeriesKey = newSeriesBase.lowercase(Locale.ROOT)
+                        .replace(Regex("""[^a-z0-9]+"""), "_")
+                        .trim('_')
+
+                    UltraPrefsStore(context).apply {
+                        if (newUriStr != item.uriString) {
+                            moveProgressKey(item.uriString, newUriStr)
+                        }
+                        if (!oldSeriesKey.isNullOrBlank() && newSeriesKey.isNotBlank() && oldSeriesKey != newSeriesKey) {
+                            moveManualOverrideKey("tv:$oldSeriesKey", "tv:$newSeriesKey")
+                        }
+                    }
+                    return true to newUriStr
+                }
+            }
+        }
+
         val ext = item.fileName.substringAfterLast('.', "")
         val finalName = if (ext.isNotBlank() && !trimmed.endsWith(".$ext", ignoreCase = true)) {
             "$trimmed.$ext"
         } else {
             trimmed
         }
-
-        val uri = Uri.parse(item.uriString)
-        val realPath = resolveRealPath(context, item.uriString)
 
         // 1) Try direct File rename first (works when app has All Files Access / legacy storage)
         if (!realPath.isNullOrBlank()) {
