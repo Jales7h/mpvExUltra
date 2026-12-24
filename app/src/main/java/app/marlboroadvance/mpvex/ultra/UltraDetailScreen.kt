@@ -1141,7 +1141,12 @@ fun UltraDetailScreen(
                         }
                     )
                     DropdownMenuItem(
-                        text = { Text("Rename", color = TextPrimary) },
+                        text = {
+                            Text(
+                                text = if (target is UltraDetailTarget.Series) "Rename folder" else "Rename",
+                                color = TextPrimary
+                            )
+                        },
                         onClick = {
                             menuExpanded = false
                             if (activePlayItem != null) showRenameDialog = true
@@ -1188,14 +1193,24 @@ fun UltraDetailScreen(
     }
 
     if (showRenameDialog && activePlayItem != null) {
-        val stem = remember(activePlayItem.fileName) {
-            activePlayItem.fileName.substringBeforeLast('.', activePlayItem.fileName)
+        val isSeriesRename = target is UltraDetailTarget.Series
+        val initialRenameText = remember(activePlayItem.id, isSeriesRename) {
+            if (isSeriesRename) {
+                activePlayItem.folderName.takeIf { it.isNotBlank() && it != "Internal Storage" } ?: baseTitle
+            } else {
+                activePlayItem.fileName.substringBeforeLast('.', activePlayItem.fileName)
+            }
         }
-        var newName by remember(activePlayItem.id) { mutableStateOf(stem) }
+        var newName by remember(activePlayItem.id, isSeriesRename) { mutableStateOf(initialRenameText) }
         AlertDialog(
             onDismissRequest = { showRenameDialog = false },
             containerColor = if (effectiveGlowEnabled) activePalette.cardSurface else GlassElevated,
-            title = { Text("Rename file", color = TextPrimary) },
+            title = {
+                Text(
+                    text = if (isSeriesRename) "Rename series folder" else "Rename file",
+                    color = TextPrimary
+                )
+            },
             text = {
                 OutlinedTextField(
                     value = newName,
