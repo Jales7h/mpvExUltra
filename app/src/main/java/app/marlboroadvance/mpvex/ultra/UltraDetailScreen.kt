@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -38,6 +37,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Visibility
@@ -594,6 +594,8 @@ fun UltraDetailScreen(
                             .clip(RoundedCornerShape(14.dp))
                             .background(activePalette.cardSurface)
                             .border(1.dp, activeBorder, RoundedCornerShape(14.dp))
+                            .clickable { showSelectDataSheet = true },
+                        contentAlignment = Alignment.Center
                     ) {
                         if (!cardPosterUrl.isNullOrBlank()) {
                             AsyncImage(
@@ -602,6 +604,25 @@ fun UltraDetailScreen(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
                             )
+                        } else {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Edit,
+                                    contentDescription = "Tap to Match",
+                                    tint = accentTextColor,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Text(
+                                    text = "Tap to Match",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextMuted,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
                     }
 
