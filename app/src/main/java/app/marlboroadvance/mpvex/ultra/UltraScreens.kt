@@ -798,7 +798,7 @@ fun UltraLibraryScreen(
             }
     ) {
         when {
-            // Permission dialog ke time GIF aur 8s timer bilkul start nahi hoga
+            // Permission dialog ke time GIF aur 11s timer bilkul start nahi hoga
             !hasStoragePermission && !permissionDenied -> {
                 Box(
                     modifier = Modifier
@@ -814,7 +814,7 @@ fun UltraLibraryScreen(
                 }
             }
 
-            // Permission milne ke baad hi GIF + 0% -> 100% progress bar exact 8 sec ke liye chalega
+            // Permission milne ke baad hi GIF + 0% -> 100% progress bar exact 11 sec ke liye chalega
             hasStoragePermission && showGojoIntro && state.errorMessage == null -> {
                 GojoLoadingOverlay(
                     modifier = Modifier.fillMaxSize(),
@@ -828,7 +828,7 @@ fun UltraLibraryScreen(
                 )
             }
 
-            // Agar 8 sec ke baad bhi scan chal raha ho to GIF nahi, clean spinner dikhega
+            // Agar 11 sec ke baad bhi scan chal raha ho to GIF nahi, clean spinner dikhega
             state.isLoading && state.movies.isEmpty() && state.series.isEmpty() && state.folders.isEmpty() -> {
                 Box(
                     modifier = Modifier.fillMaxSize(),
@@ -1145,23 +1145,30 @@ fun UltraLibraryScreen(
             }
         }
 
-        FloatingUltraBottomBar(
-            selectedTab = tabPagerState.targetPage,
-            palette = activePalette,
-            accentColor = animatedAccent,
-            glowEnabled = effectiveGlowEnabled,
-            glowStrengthPercent = safeGlowPercent,
-            onSelectTab = { index ->
-                scope.launch {
-                    tabPagerState.animateScrollToPage(index)
-                }
-            },
-            onOpenSettings = onOpenSettings,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = 14.dp)
-        )
+        val showBottomBar = hasStoragePermission &&
+            !showGojoIntro &&
+            state.errorMessage == null &&
+            !(state.isLoading && state.movies.isEmpty() && state.series.isEmpty() && state.folders.isEmpty())
+
+        if (showBottomBar) {
+            FloatingUltraBottomBar(
+                selectedTab = tabPagerState.targetPage,
+                palette = activePalette,
+                accentColor = animatedAccent,
+                glowEnabled = effectiveGlowEnabled,
+                glowStrengthPercent = safeGlowPercent,
+                onSelectTab = { index ->
+                    scope.launch {
+                        tabPagerState.animateScrollToPage(index)
+                    }
+                },
+                onOpenSettings = onOpenSettings,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 14.dp)
+            )
+        }
     }
 
     actionTarget?.let { target ->
@@ -2000,6 +2007,27 @@ private fun PosterCardFrame(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+        } else {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(bottom = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Movie,
+                    contentDescription = "Tap to Match",
+                    tint = UltraTextMuted.copy(alpha = 0.72f),
+                    modifier = Modifier.size(30.dp)
+                )
+                Text(
+                    text = "Tap to Match",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = UltraTextMuted.copy(alpha = 0.85f),
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
 
         Box(
