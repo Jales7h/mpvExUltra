@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -59,6 +60,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -586,46 +588,20 @@ fun UltraDetailScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
-                        modifier = Modifier.width(106.dp),
-                        contentAlignment = Alignment.Center
+                        modifier = Modifier
+                            .width(106.dp)
+                            .aspectRatio(2f / 3f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(activePalette.cardSurface)
+                            .border(1.dp, activeBorder, RoundedCornerShape(14.dp))
                     ) {
                         if (!cardPosterUrl.isNullOrBlank()) {
                             AsyncImage(
                                 model = buildCachedImageRequest(context, cardPosterUrl, crossfade = false),
-                                contentDescription = null,
+                                contentDescription = baseTitle,
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(2f / 3f)
-                                    .scale(1.16f)
-                                    .offset(y = 4.dp)
-                                    .alpha(0.62f)
-                                    .then(
-                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                            Modifier.blur(24.dp)
-                                        } else {
-                                            Modifier
-                                        }
-                                    )
+                                modifier = Modifier.fillMaxSize()
                             )
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(2f / 3f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(activePalette.cardSurface)
-                                .border(1.dp, activeBorder, RoundedCornerShape(14.dp))
-                        ) {
-                            if (!cardPosterUrl.isNullOrBlank()) {
-                                AsyncImage(
-                                    model = buildCachedImageRequest(context, cardPosterUrl, crossfade = false),
-                                    contentDescription = baseTitle,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
                         }
                     }
 
@@ -1333,6 +1309,7 @@ private fun SelectTmdbDataSheet(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var query by remember { mutableStateOf(initialQuery) }
     var results by remember { mutableStateOf<List<TmdbMeta>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
@@ -1347,11 +1324,13 @@ private fun SelectTmdbDataSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = if (adaptiveColorEnabled) palette.bgBottom else Color(0xFF0E0E12)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .fillMaxHeight(0.92f)
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1408,7 +1387,7 @@ private fun SelectTmdbDataSheet(
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier.height(340.dp),
+                    modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(results, key = { it.id }) { candidate ->
